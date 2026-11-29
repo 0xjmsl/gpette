@@ -134,6 +134,12 @@ class Config:
     SEND_PER_ITEM = 3                          # sends a turn gets for each timer fire or stacked message
     SEND_MAX_PER_TURN = 15                     # and never more than this in one turn
 
+    # --- transaction receipts and requests (modules/money_msgs.py) ---------------------
+    MONEY_NETWORK = 4489                       # chain id used when a block names none
+    MONEY_TOKEN = 'OX'                         # token symbol used when a block names none
+    MONEY_DECIMALS = 18                        # that token's decimals
+    MONEY_TOKEN_ADDRESS = ''                   # that token's contract; a REQUEST needs it (or TOKENADDRESS: in the block)
+
     # --- [ADMIN_TURN] (modules/admin_turn.py; a profile needs admin_profile) ------------
     ADMIN_TURN_PER_INBOX_PER_DAY = 15          # requests one person's chat may raise per day; 0 = no limit
     ADMIN_TURN_PER_DAY = 50                    # requests one main takes per day; 0 = no limit
@@ -245,6 +251,10 @@ _MAP = {
     'gate.new_people_per_day': ('GATE_NEW_PEOPLE_PER_DAY', False),
     'gate.messages_per_person_per_day': ('GATE_MESSAGES_PER_PERSON_PER_DAY', False),
     'send.per_item': ('SEND_PER_ITEM', False),
+    'money.network': ('MONEY_NETWORK', False),
+    'money.token': ('MONEY_TOKEN', False),
+    'money.decimals': ('MONEY_DECIMALS', False),
+    'money.token_address': ('MONEY_TOKEN_ADDRESS', False),
     'send.max_per_turn': ('SEND_MAX_PER_TURN', False),
     'admin_turn.per_inbox_per_day': ('ADMIN_TURN_PER_INBOX_PER_DAY', False),
     'admin_turn.per_day': ('ADMIN_TURN_PER_DAY', False),
@@ -360,6 +370,7 @@ OVERRIDE_TYPES = {
     'GATE_WELCOME': str, 'GATE_LIMIT_REPLY': str,
     'GATE_NEW_PEOPLE_PER_DAY': int, 'GATE_MESSAGES_PER_PERSON_PER_DAY': int,
     'SEND_PER_ITEM': int, 'SEND_MAX_PER_TURN': int,
+    'MONEY_NETWORK': int, 'MONEY_TOKEN': str, 'MONEY_DECIMALS': int, 'MONEY_TOKEN_ADDRESS': str,
     'ADMIN_TURN_PER_INBOX_PER_DAY': int, 'ADMIN_TURN_PER_DAY': int, 'ADMIN_TURN_COPY_WORDS': int,
 }
 for _key, _val in _load_overrides().items():

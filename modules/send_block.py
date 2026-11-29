@@ -7,7 +7,10 @@ The model writes the block in its answer:
     {INBOXID: <inbox id>,
     MESSAGE: the text to send}
 
-(`GROUPID:` instead of `INBOXID:` for a group; a JSON body works too.) gpette
+(`GROUPID:` instead of `INBOXID:` for a group; a JSON body works too.) Other kinds
+of message use the same block with other keys: `TO:` + `MESSAGE:` (a reply), `TO:` +
+`REACTION:` (a reaction), `RECEIPT:` (a transaction receipt) and `REQUEST:` (a
+transaction request); the last two are built by modules/money_msgs.py. gpette
 catches it, sends the message through the daemon, and gives the turn back with a
 result line, the way a tool does: the run resumes its session with only that
 result and carries on.
@@ -52,6 +55,10 @@ _TARGET_RE = re.compile(r"""^\s*["']?(INBOX_?ID|GROUP_?ID)["']?\s*:\s*["']?([^\s
 _MESSAGE_RE = re.compile(r"""^\s*["']?MESSAGE["']?\s*:\s*""", re.IGNORECASE)
 _TO_RE = re.compile(r"""^\s*["']?TO["']?\s*:\s*["']?([^\s"',}]+)["']?\s*,?\s*""", re.IGNORECASE)
 _REACTION_RE = re.compile(r"""^\s*["']?REACTION["']?\s*:\s*""", re.IGNORECASE)
+_MONEY_RE = re.compile(r"""^\s*["']?(RECEIPT|REQUEST)["']?\s*:""", re.IGNORECASE)
+_FIELD_RE = re.compile(r"""^\s*["']?([A-Za-z_ ]+?)["']?\s*:\s*(.*?)\s*,?\s*$""")
+# What a RECEIPT or REQUEST block may carry beside its first key.
+_MONEY_KEYS = ('amount', 'token', 'decimals', 'tokenaddress', 'payer', 'payee', 'payto', 'network', 'note')
 _INBOX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 _lock = threading.Lock()
@@ -74,7 +81,8 @@ def _from_json(body):
     low = {str(k).strip().lower().replace('_', ''): v for k, v in data.items()}
     message = low.get('message')
     reaction = low.get('reaction')
-    if not isinstance(message, str) and not isinstance(reaction, str):
+    money = next((k for k in ('receipt', 'request') if low.get(k) not in (None, '')), None)
+    if not isinstance(message, str) and not isinstance(reaction, str) and not money:
         return None
     if isinstance(low.get('inboxid'), str):
         out = {'kind': 'inbox', 'target': low['inboxid'].strip()}
@@ -82,6 +90,9 @@ def _from_json(body):
         out = {'kind': 'group', 'target': low['groupid'].strip()}
     else:
         return None
+    if money:
+        out[money] = _money_fields(money, low.get(money), low)
+        return _checked(out)
     if isinstance(low.get('to'), str) and low['to'].strip():
         out['to'] = low['to'].strip()
     if isinstance(reaction, str):
@@ -91,8 +102,48 @@ def _from_json(body):
     return _checked(out)
 
 
+def _money_fields(kind, first, others):
+    """The fields of a RECEIPT (its hash first) or a REQUEST (its amount first)."""
+    fields = {'hash' if kind == 'receipt' else 'amount': str(first).strip()}
+    for key in _MONEY_KEYS:
+        value = others.get(key)
+        if value not in (None, '') and key not in fields:
+            fields[key] = str(value).strip()
+    return fields
+
+
+def _unquote(s):
+    s = str(s).strip().rstrip(',').strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        s = s[1:-1].strip()
+    return s
+
+
+def _money_lines(kind, text):
+    """`KEY: value` pairs of a RECEIPT or REQUEST body: one per line, or several on a
+    line with commas between them. A NOTE takes the rest of its line."""
+    pairs = {}
+    for line in text.splitlines():
+        rest = line
+        while rest.strip():
+            m = _FIELD_RE.match(rest)
+            if not m:
+                break
+            key = m.group(1).strip().lower().replace('_', '').replace(' ', '')
+            value = m.group(2)
+            if key != 'note' and ',' in value:
+                value, rest = value.split(',', 1)
+            else:
+                rest = ''
+            pairs.setdefault(key, _unquote(value))
+    return _money_fields(kind, pairs.get(kind, ''), pairs)
+
+
 def _checked(block):
-    """A reaction needs TO: and nothing else; a message needs text."""
+    """A reaction needs TO: and nothing else; a message needs text. A receipt or a
+    request is checked when it is built (modules/money_msgs.py)."""
+    if 'receipt' in block or 'request' in block:
+        return block
     if 'reaction' in block:
         if not block.get('to'):
             return {'error': 'a REACTION needs TO: <message tag>'}
@@ -121,6 +172,11 @@ def _one(chunk):
     kind = 'group' if m.group(1).upper().startswith('GROUP') else 'inbox'
     block = {'kind': kind, 'target': m.group(2).strip()}
     rest = inner[m.end():]
+    mk = _MONEY_RE.match(rest)
+    if mk:
+        money = mk.group(1).lower()
+        block[money] = _money_lines(money, rest)
+        return _checked(block)
     mt = _TO_RE.match(rest)
     if mt:
         block['to'] = mt.group(1).strip()
@@ -138,7 +194,7 @@ def _one(chunk):
         return _checked(block)
     mm = _MESSAGE_RE.match(rest)
     if not mm:
-        return {'error': 'the block needs MESSAGE: (or TO: + REACTION:) after the id'}
+        return {'error': 'the block needs MESSAGE: (or TO: + REACTION:, or RECEIPT:, or REQUEST:) after the id'}
     block['message'] = unquote(rest[mm.end():])
     return _checked(block)
 
@@ -237,7 +293,15 @@ def _send_one(block, profile, turn_conversation, call):
         conversation = inboxes.group_key(group, inbox_name) if inbox_name else group
         xmtp_conversation = group
     body = {'conversationId': xmtp_conversation, 'content': block.get('message', '')}
-    if block.get('to'):
+    if 'receipt' in block or 'request' in block:
+        from modules import money_msgs
+        build = money_msgs.receipt_body if 'receipt' in block else money_msgs.request_body
+        built, summary = build(block.get('receipt') or block.get('request'))
+        if built is None:
+            return None, summary
+        body = {'conversationId': xmtp_conversation, **built}
+        block['message'] = f"({summary})"     # what the chat's history keeps of it
+    elif block.get('to'):
         from modules import msg_tags
         reference, why = msg_tags.resolve(xmtp_conversation, block['to'])
         if why:
@@ -302,7 +366,8 @@ def run(text, profile, turn_conversation, call=None, on_sent=None):
                 extra = on_sent(conversation, block, profile) or ''
             except Exception:
                 logging.exception("send_block: on_sent failed (the message did leave)")
-        label = 'Reaction' if 'reaction' in block else ('Reply' if block.get('to') else 'Message')
+        label = ('Transaction receipt' if 'receipt' in block else 'Transaction request' if 'request' in block
+                 else 'Reaction' if 'reaction' in block else 'Reply' if block.get('to') else 'Message')
         lines.append(f"{label} sent to {what}. {(extra + ' ') if extra else ''}{_left_line(turn_conversation)}")
     return "[SEND_XMTP_MESSAGE result]\n" + "\n".join(lines)
 

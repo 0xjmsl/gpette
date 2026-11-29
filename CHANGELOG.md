@@ -2,6 +2,13 @@
 
 Newest first. gpette has no version numbers yet: entries are dated, and `main` is what runs.
 
+## 2026-11-28
+
+### New
+
+- **Transaction receipts and requests.** A received receipt (`xmtp.org/transactionReference`) or request (`xmtp.org/walletSendCalls`) now reaches the model as one line of text, and a profile with `send = true` can send both as kinds of `[SEND_XMTP_MESSAGE]`: `RECEIPT: <hash>` (with `AMOUNT`, `PAYER`, `PAYEE` when wanted) and `REQUEST: <amount>` with `PAYTO:`. `[money]` in the config names the default network and token. gpette reads no chain and pays nothing: a receipt is the sender's word, and a request only asks. Needs an xmtp_daemon that knows both types. README: Money messages. Tests: `tests/test_money_msgs.py`.
+- **The model is told who a sender was checked to be.** Before a DM, the model now reads what the server found when it looked the sender's inbox up: `the account <name> (<address>) lists it as one of its own inboxes`, or `no account lists it`, so it can tell a checked identity from a claimed one. The admin turn's fixed message carries the same line about the person whose public profile asked. The built-in PublicOS resolver does the lookup; a resolver of your own joins by defining `lookup(inbox_id)` (and a `DIRECTORY` name). Nothing is said when the directory could not be read. `tests/test_sender_check.py`.
+
 ## 2026-11-23
 
 > **Experimental**, and off until a profile asks for it.

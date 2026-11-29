@@ -48,7 +48,9 @@ def blocks_note(profile, claude_code=True) -> str:
         "Message tags: each message you receive starts with its tag, like [m:3fa9c1]; a reply "
         "says what it answers ([m:7b20aa, reply to m:3fa9c1 \"...\"]) and a reaction arrives as "
         "a line ([reaction 🫡 added to m:3fa9c1 \"...\"]). A reaction needs no answer unless "
-        "you have something to say. [REPLY]: to answer one message in particular, end your turn "
+        "you have something to say. Money arrives as a line too: [transaction receipt: ...] is "
+        "what the sender says was paid (check the transaction by its hash before you rely on "
+        "it), and [transaction request ...] asks you to pay and moves nothing by itself. [REPLY]: to answer one message in particular, end your turn "
         "with this block and nothing else:\n[REPLY]\n{TO: <message tag>,\nMESSAGE: <the text>}\n"
         "It is delivered as a reply to that message. A tag only works in the chat it came from.",
     ]
@@ -62,7 +64,15 @@ def blocks_note(profile, claude_code=True) -> str:
             "same block, for a message in that chat: a reply, {INBOXID: <id>,\nTO: <message tag>,\n"
             "MESSAGE: <the text>}; a reaction, {INBOXID: <id>,\nTO: <message tag>,\nREACTION: <one "
             "emoji>}, alone, with nothing else. A reaction never ends a turn: when a reaction is "
-            "the whole answer, send it this way, then end with [NO_REPLY].")
+            "the whole answer, send it this way, then end with [NO_REPLY]. Money, same block: a "
+            "transaction receipt, {INBOXID: <id>,\nRECEIPT: <transaction hash>,\nAMOUNT: <number>, "
+            "TOKEN: <symbol>, PAYER: <address>, PAYEE: <address>} (the hash alone is enough; the "
+            "details go all together or not at all), sent after a payment you made so the other "
+            "side's app shows it as a card; a transaction request, {INBOXID: <id>,\nREQUEST: "
+            "<amount>, TOKEN: <symbol>, PAYTO: <the address that gets paid>, NOTE: <a few words>}, "
+            "which their app shows with a pay button. A request moves nothing by itself, and a "
+            "receipt is only a pointer to a transaction: never write one for a payment that "
+            "did not happen.")
         if public:
             text += (
                 " What it sets up: the first time you write to an inbox this way, that person is "

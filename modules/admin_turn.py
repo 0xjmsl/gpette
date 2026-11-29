@@ -14,9 +14,13 @@ fixed sentence in the main's queue, in the main's own chat (the newest DM one of
 its `members` wrote in):
 
     Admin turn asked by the public profile of inbox <id>.
+    This server looked that inbox up on <directory>: the account <name> (<address>) lists it ...
     Read <that person's folder> and decide.
 
-Nothing the person or the asking model wrote is in it. It waits in the queue
+The middle line is there when the sender resolver can look an inbox up
+(modules/sender_names.py `checked_line`): it says which account lists the inbox,
+or that none does. It is the server's own finding. Nothing the person or the
+asking model wrote is in the message. It waits in the queue
 like any message and is stacked with whatever else waits for that chat (the
 owner's messages, other requests) into one turn. Each stacked item is worth
 `[send] per_item` sends. The main's final answer goes to its own chat;
@@ -241,6 +245,8 @@ def ask(profile, conversation_id, db):
     with _lock:
         _pending.add((main_conversation, key))
     who = f"inbox {person}" if person else f"conversation {conversation_id}"
+    from modules import sender_names
+    checked = sender_names.checked_line(person, who="that inbox") if person else ""
     logging.info(f"admin_turn: profile '{asker}' ({who[:24]}...) asks '{target}' for a turn")
     return {"error": None, "wake": {
         "role": "user",
@@ -252,7 +258,9 @@ def ask(profile, conversation_id, db):
         "adminProfile": target,
         "adminKey": key,
         "content": {"type": "text", "value":
-                    f"Admin turn asked by the public profile of {who}.\nRead {folder} and decide."},
+                    f"Admin turn asked by the public profile of {who}.\n"
+                    + (f"{checked}\n" if checked else "")
+                    + f"Read {folder} and decide."},
     }}
 
 

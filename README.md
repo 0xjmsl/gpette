@@ -122,7 +122,7 @@ A message gpette crashes on is dropped, not retried: the webhook answers the dae
 
 A group that is in no profile runs in its own empty folder under `[claude_code] group_workdir`, with no tools at all. Set `[claude_code] groups = "default"` to give every such group the top-level folder and tools instead (still one session per group), or `groups = "none"` to not answer such groups at all. With `[inboxes]`, `[inboxes.<name>] groups = ...` sets it for the groups that write to that inbox, so one bot can ignore new groups while another talks in them. **Who answers when no profile matched** can be said outright with `nothing_matched`, in `[daemon]` or per inbox in `[inboxes.<name>]`: `nothing_matched = ""` answers nobody (silence, no receipt, nothing stored), and `nothing_matched = "<profile>"` hands them to that profile, behind that profile's own gate (a password gate there makes a guest profile). It covers DMs. Add `nothing_matched_groups = true` to cover groups no profile lists too; without it such a group follows `groups`. A profile bound to an inbox with no `members` still means "everyone who DMs this inbox", and reaches groups only with `nothing_matched_groups = true` on that inbox. In groups, each message is prefixed with the sender's name so the model knows who spoke. List a group in a profile to give it more.
 
-Sender names are looked up on [PublicOS](https://publicos.dev) by default: an XMTP inbox that belongs to a PublicOS account shows as that account's display name, read with two calls to the public RPC (no key, no account). Senders without one show as a short inbox id. Point `[senders] resolver` at your own module (`resolve(inbox_id, address=None)` returning a name or `None`) to use another directory, or set it to `""` to turn lookup off; `[senders] rpc` and `mr_anchor` change where the built-in lookup reads.
+Sender names are looked up on [PublicOS](https://publicos.dev) by default: an XMTP inbox that belongs to a PublicOS account shows as that account's display name, read with two calls to the public RPC (no key, no account). Senders without one show as a short inbox id. Point `[senders] resolver` at your own module (`resolve(inbox_id, address=None)` returning a name or `None`) to use another directory, or set it to `""` to turn lookup off; `[senders] rpc` and `mr_anchor` change where the built-in lookup reads. Before a DM the model is also told what the server found: which account lists the sender's inbox as one of its own, or that no account does, so it can tell a checked identity from a claimed one (a listing can only be written by the account itself). A resolver of your own joins by also defining `lookup(inbox_id)` returning `(account, name)`, `("", "")` for an inbox nobody lists, or `None` when it cannot say.
 
 **A bot does not have to answer in a group.** Every group turn ends with a line telling the bot whether it may post now; if it answers exactly `[NO_REPLY]`, nothing is sent. **`group_reply_secs`** (`[server]`, or per profile) lets a bot post in a group at most once per that many seconds (0, the default, = no limit). A bot that may not post is still run when new messages arrive, so it can read and act with its tools; only its answer is held back, and the turn's line says until when. The time of each post is kept in `<data_dir>/group_posts.json`. A DM always gets its answer.
 
@@ -225,6 +225,44 @@ A reaction arrives as a line of text and starts a turn like a message; the model
 
 A tag only resolves in the chat it came from. Tags are kept in memory, the last 500 messages per chat; after a restart older ones no longer resolve and the model is told so. Needs an xmtp_daemon with reactions and replies. `tests/test_msg_tags.py`.
 
+## Money messages: receipts and requests
+
+Two kinds of XMTP message carry money matters, and wallet apps show both as cards:
+
+- a **transaction receipt** (`xmtp.org/transactionReference`): "this transaction happened, here is its hash", with what the sender says about it;
+- a **transaction request** (`xmtp.org/walletSendCalls`): "please sign and send this", shown with a pay button.
+
+**Receiving.** Each arrives as one line of text, tagged like any message:
+
+```
+[m:41c0aa] [transaction receipt: 100 OX, transaction 0x3a34…, network 4489, from 0x10eA… to 0xADb1…. This is what the sender states; look the transaction up by its hash before relying on it]
+[m:41c0ab] [transaction request on chain 0x1189: pay 25 OX to 0x10eA… (token contract 0x…), note "coffee". Nothing was paid: this asks the receiver to approve it in their wallet]
+```
+
+A receipt is the sender's word: gpette reads no chain, so a bot that acts on a payment checks the transaction itself. For a request that is a token transfer, the amount and the payee are read from the call, not from the label beside it.
+
+**Sending.** Both are kinds of `[SEND_XMTP_MESSAGE]`, for a profile with `send = true`:
+
+```
+[SEND_XMTP_MESSAGE]
+{INBOXID: <inbox id>,
+RECEIPT: <transaction hash>,
+AMOUNT: 100, TOKEN: OX, PAYER: <address>, PAYEE: <address>}
+```
+
+```
+[SEND_XMTP_MESSAGE]
+{INBOXID: <inbox id>,
+REQUEST: 25, TOKEN: OX, PAYTO: <the address that gets paid>, NOTE: coffee}
+```
+
+- A receipt needs only the hash. `AMOUNT`, `PAYER` and `PAYEE` go together or not at all (apps that read receipts strictly refuse half-filled details).
+- A request is one token transfer to `PAYTO`. `PAYER:` may name the account expected to pay. It moves nothing: the person approves it in their own wallet, or does not.
+- gpette does not pay. The bot's own tools make a payment; the receipt block only tells the other side about it.
+- `[money]` in the config gives what a block leaves out: `network` (chain id, default 4489), `token` (`OX`), `decimals` (18) and `token_address`, the token's contract, which a request needs (or `TOKENADDRESS:` in the block, with `TOKEN:` and `DECIMALS:` for another token).
+
+Needs an xmtp_daemon that knows both content types. Code: `modules/money_msgs.py`. Tests: `tests/test_money_msgs.py`.
+
 ## Asking the main: `[ADMIN_TURN]`
 
 A public profile talks to people and holds no power. When something needs the profile that does, its model ends the answer with the block:
@@ -238,10 +276,11 @@ The text before the block goes to the person as the answer. The block carries no
 
 ```
 Admin turn asked by the public profile of inbox <id>.
+This server looked that inbox up on PublicOS: the account <name> (<address>) lists it as one of its own inboxes. ...
 Read <that person's folder> and decide.
 ```
 
-Nothing the person or the asking model wrote is in it. What the main reads is the folder, where the public profile keeps its notes.
+The middle line is the server's own lookup of that inbox (which account lists it, or that none does); it is left out when the resolver cannot look inboxes up. Nothing the person or the asking model wrote is in the message. What the main reads is the folder, where the public profile keeps its notes.
 
 ```toml
 [profiles.bot_main]

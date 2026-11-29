@@ -167,6 +167,10 @@ class ChatController:
             # 1:1 conversation - resolve the user's name for system prompt
             sender_inbox = message.get('senderInboxId')
             if sender_inbox:
+                checked = sender_names.checked_line(sender_inbox)
+                if checked:
+                    message['senderChecked'] = checked      # for Claude Code (no system prompt)
+                    enhanced_prompt += f"\n---\n{checked}\n---\n"
                 sender_name, source = self._resolve_sender_name(sender_inbox)
                 if sender_name and source != 'fallback':
                     message['senderName'] = sender_name     # for Claude Code (no system prompt)

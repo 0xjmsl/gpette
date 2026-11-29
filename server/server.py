@@ -359,6 +359,16 @@ def create_server(config_class):
                     "value": "Failed to process attachment"
                 }
         
+        # A transaction receipt or request becomes one line of text (modules/money_msgs.py).
+        try:
+            from modules import money_msgs
+            money_line = money_msgs.incoming_line(standardized_message)
+            if money_line:
+                standardized_message['content'] = {'type': 'text', 'value': money_line}
+                standardized_message['contentType'] = 'text'
+        except Exception:
+            logging.exception("money_msgs: could not read a receipt or request")
+
         # Tags (modules/msg_tags.py): the model sees `[m:3fa9c1] text`, a reply
         # names what it answers, a reaction becomes a line of text, so it can
         # react or reply to any message by its tag.
@@ -466,6 +476,10 @@ def standardize_message(data):
         standardized_message['replyTo'] = data['replyTo']
     if isinstance(data.get('reaction'), dict):
         standardized_message['reaction'] = data['reaction']
+    # A transaction receipt or request (xmtp_daemon; modules/money_msgs.py)
+    for money_key in ('transactionReference', 'walletSendCalls'):
+        if isinstance(data.get(money_key), dict):
+            standardized_message[money_key] = data[money_key]
     # A button press on a menu (xmtp_daemon `intent`): {id, actionId, metadata?}
     if data.get('intent'):
         standardized_message['intent'] = data['intent']

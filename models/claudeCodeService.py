@@ -164,6 +164,10 @@ class ClaudeCodeService(BaseLLMService):
         sender_name = (message_data.get("senderName") or "").strip()
         note = (f"The person writing to you is named {sender_name}. If they ask to be "
                 f"called something else, use that.") if sender_name and not is_group else ""
+        # What the server found when it looked the sender up (checked, not claimed).
+        checked = (message_data.get("senderChecked") or "").strip()
+        if checked and not is_group:
+            note = f"{checked} {note}".strip()
         session_key = profile.session_key(conversation_id)
 
         # A session command (/reset, /compact) is answered here, without a model turn
@@ -574,7 +578,11 @@ class ClaudeCodeService(BaseLLMService):
                     "\n[End of the instructions. What follows is the message to answer.]\n\n" + (text or ""))
             logging.info(f"ClaudeCodeService: standing instructions handed to resumed session "
                          f"{session_id[:8]} (conv={conversation_id}, profile={profile.name})")
-        if note:
+        if note and session_id:
+            # Same reason: a resumed session never sees the appended prompt, so the
+            # per-message note (who the sender was checked to be) rides in the message.
+            text = f"[From gpette, not from the person you are talking to: {note}]\n\n" + (text or "")
+        elif note:
             prompt = (prompt + " " if prompt else "") + note
         if prompt:
             cmd += ["--append-system-prompt", prompt]

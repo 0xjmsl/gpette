@@ -13,6 +13,12 @@ turn name lookup off, or point `resolver` at your own module.
 Returns None when the inbox has no account or the account has no name; gpette then
 shows a short inbox id. Any network error also returns None (and is logged once per
 failure), so a chain outage never blocks a chat.
+
+`lookup(inbox_id)` is the same read with the account kept: `(address, name)` when an
+account lists the inbox, `("", "")` when none does, None when the chain could not be
+read. Only the account itself can list an inbox, so a listing is the account's own
+statement that the inbox is one of its own. gpette tells the model which of the three
+it found (modules/sender_names.py `checked_line`).
 """
 import logging
 import threading
@@ -67,7 +73,15 @@ def _module(type_hash):
     return addr
 
 
+DIRECTORY = "PublicOS"              # how sender_names.checked_line names this directory
+
+
 def resolve(inbox_id, address=None):
+    found = lookup(inbox_id)
+    return (found[1] or None) if found else None
+
+
+def lookup(inbox_id):
     norm = (inbox_id or "").lower().removeprefix("0x").strip()
     if not norm or len(norm) % 2:
         return None
@@ -76,14 +90,14 @@ def resolve(inbox_id, address=None):
         arg = _word("20") + _word(format(n, "x")) + norm + "0" * ((64 - len(norm) % 64) % 64)
         out = _call(_module(_XMTP_MEMORY), _SEL_ACCOUNT_BY_INBOX + arg)
         if not out or int(out, 16) == 0:
-            return None
+            return "", ""
         account = out[-40:]
         out = _call(_module(_ACCOUNT_MEMORY), _SEL_DISPLAY_NAME + _word(account))
-        if len(out) < 128:
-            return None
-        size = int(out[64:128], 16)
-        name = bytes.fromhex(out[128:128 + 2 * size]).decode("utf-8", "replace").strip()
-        return name or None
+        name = ""
+        if len(out) >= 128:
+            size = int(out[64:128], 16)
+            name = bytes.fromhex(out[128:128 + 2 * size]).decode("utf-8", "replace").strip()
+        return "0x" + account, name
     except Exception as e:
         logging.warning(f"publicos_names: lookup failed for {norm[:12]}... ({e})")
         with _lock:

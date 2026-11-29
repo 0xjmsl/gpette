@@ -75,6 +75,12 @@ default = "answer"                   # who this gpette answers when no rule matc
 per_item = 3                         # sends a turn gets for each timer fire or stacked message
 max_per_turn = 15                    # never more than this in one turn
 
+[money]                              # transaction receipts and requests in a chat (README: Money messages)
+network = 4489                       # chain id used when a block names none
+token = "OX"                         # token symbol used when a block names none
+decimals = 18                        # that token's decimals
+# token_address = "0x..."            # that token's contract: a REQUEST needs it (or TOKENADDRESS: in the block)
+
 [admin_turn]                         # [ADMIN_TURN], for profiles with admin_profile (README: Asking the main)
 per_inbox_per_day = 15               # requests one person's chat may raise per day; 0 = no limit
 per_day = 50                         # requests one main takes per day; 0 = no limit
