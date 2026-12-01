@@ -11,6 +11,7 @@ from modules import admin_menu, a2ui_block
 from modules.proactive_system import ProactiveSystem
 from .routes.routes import bp as xmtp_routes
 from .routes.admin import bp as admin_routes
+from .tool_server import bp as tool_routes
 from modules.chat_controller import ChatController
 from modules.function_registry import FunctionRegistry
 from services.attachment_handler import AttachmentHandler
@@ -67,9 +68,11 @@ def create_server(config_class):
     # Register blueprint
     server.register_blueprint(xmtp_routes)
     server.register_blueprint(admin_routes)
+    server.register_blueprint(tool_routes)
 
     # Initialize function registry and chat controller
     function_registry = FunctionRegistry(thread_controller)
+    server.config['FUNCTION_REGISTRY'] = function_registry    # the tool server reads it
     chat_controller = ChatController(service=config_class.LLM_SERVICE, thread_controller=thread_controller, function_registry=function_registry)
     thread_controller.register_address("gpette")
     thread_controller.register_handler("FunctionRegistry", function_registry.receive_Message_FunctionRegistryr)

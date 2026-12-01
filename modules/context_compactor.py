@@ -54,6 +54,7 @@ If a call fails, nothing is saved and nothing is dropped; the next message tries
 """
 
 import logging
+import re
 import time
 from typing import Optional
 
@@ -69,6 +70,7 @@ PROVIDERS = ('same', 'lm_studio', 'claude', 'openai', 'gemini', 'ollama', 'disab
 # answers. Neither is conversation: they are left out of summaries and seeds.
 COMPACT_COMMAND = "/compact"
 RESET_COMMANDS = frozenset({"reset conversation", "fresh start", "new session", "/reset"})
+_TAG_HEAD = re.compile(r"^\[m:[0-9a-f]+\]\s*", re.IGNORECASE)
 RESET_REPLY = "Session cleared. Next message starts fresh."
 COMPACT_OFF_REPLY = "Compaction is off (compaction.provider = disabled)."
 _COMMAND_REPLIES = ("Compacted (", "Not compacted:", RESET_REPLY, COMPACT_OFF_REPLY)
@@ -128,7 +130,9 @@ def command_of(message) -> Optional[str]:
     session. The one definition, shared with ClaudeCodeService."""
     if (message or {}).get("role") != "user":
         return None
-    typed = _text_of(message).strip().lower()
+    # An incoming message carries its tag in front (`[m:3fa9c1] /compact`,
+    # modules/msg_tags.py); the command is what follows it.
+    typed = _TAG_HEAD.sub("", _text_of(message).strip()).strip().lower()
     if typed in RESET_COMMANDS:
         return "reset"
     return "compact" if typed == COMPACT_COMMAND else None

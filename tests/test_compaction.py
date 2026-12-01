@@ -266,6 +266,16 @@ check("/compact is answered with the report, without a model turn",
 ask.pop("compactReport")
 check("/compact with compaction off says so",
       svc.send_message(ask, [], "")["content"]["value"] == context_compactor.COMPACT_OFF_REPLY)
+tagged = {**msg("e2e", 3, "user"), "content": {"type": "text", "value": "[m:ce4c7d] /compact"},
+          "compactReport": "Compacted (asked"}
+check("/compact behind its message tag is still the command",
+      context_compactor.command_of(tagged) == "compact"
+      and svc.send_message(tagged, [], "")["content"]["value"] == "Compacted (asked" and len(sent) == 2)
+check("a reset behind its message tag is still the command, and a sentence is not",
+      context_compactor.command_of({"role": "user", "content": {"type": "text", "value": "[m:3fa9c1] /reset"}}) == "reset"
+      and context_compactor.command_of({"role": "user", "content": {"type": "text", "value": "[m:3fa9c1] New Session"}}) == "reset"
+      and context_compactor.command_of({"role": "user", "content": {"type": "text", "value": "[m:3fa9c1] please /compact now"}}) is None
+      and context_compactor.command_of({"role": "user", "content": {"type": "text", "value": "[m:7b20aa, reply to m:3fa9c1 \"hi\"] /compact"}}) is None)
 reply = svc.send_message({**msg("e2e", 4, "user"), "content": {"type": "text", "value": "New Session"}}, [], "")
 check("a reset phrase drops the session", reply["content"]["value"] == context_compactor.RESET_REPLY
       and svc.context_size("e2e") is None and len(sent) == 2)

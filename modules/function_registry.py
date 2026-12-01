@@ -62,18 +62,88 @@ class FunctionRegistry:
 
         return "No description available."
 
-    def execute_function(self, function_name, parameters, conversation_id=None):
-        available_functions = self.get_available_functions()
+    # --- one list for every engine ----------------------------------------------------
+    # declarations() is what a model is offered, call() is how any engine runs a tool.
+    # An API engine gets the declarations as tool definitions and its calls come back
+    # through the queue (receive_Message_FunctionRegistryr); an engine that runs its own
+    # loop (Claude Code) gets the same two through server/tool_server.py.
+    #
+    # A tool is a function in tools/<name>.py. Two parameters are filled in by gpette
+    # and never shown to the model: `_conversation_id`, and `_run` (the run that is
+    # calling: conversation, profile, and the marks a tool may leave on it). A tool
+    # that takes `_run` is offered only where there is a run to hand it.
 
-        # A profile with a `tools` list may only run those (the LLM was only
-        # offered those; this stops a made-up call too).
-        if conversation_id and function_name in available_functions:
+    _JSON_TYPES = {int: "integer", float: "number", bool: "boolean", str: "string",
+                   list: "array", dict: "object"}
+
+    def needs_run(self, function_name):
+        try:
+            return '_run' in inspect.signature(self.load_function(function_name)).parameters
+        except Exception:
+            return False
+
+    def declarations(self, profile=None, with_run=False):
+        """[{name, description, parameters}] for the tools `profile` may call
+        (parameters = a JSON schema). A parameter's type comes from its annotation
+        (str when it has none)."""
+        out = []
+        for name in sorted(self.get_available_functions()):
+            if profile is not None and getattr(profile, 'tools', None) is not None \
+                    and not profile.tool_allowed(name):
+                continue
+            try:
+                function = self.load_function(name)
+                if '_run' in inspect.signature(function).parameters and not with_run:
+                    continue
+                described = self.get_function_parameters(name)
+                properties, required = {}, []
+                for pname, param in inspect.signature(function).parameters.items():
+                    if pname.startswith('_') or pname == "api_manager":
+                        continue
+                    properties[pname] = {
+                        "type": self._JSON_TYPES.get(param.annotation, "string"),
+                        "description": (described.get(pname) or {}).get("description", ""),
+                    }
+                    if param.default is inspect.Parameter.empty:
+                        required.append(pname)
+                schema = {"type": "object", "properties": properties}
+                if required:
+                    schema["required"] = required
+                out.append({"name": name, "description": self.get_function_description(name),
+                            "parameters": schema})
+            except Exception as e:
+                log_message_flow("FunctionRegistry", "SYSTEM", "error", None,
+                                 f"Failed to load function '{name}': {str(e)}")
+        return out
+
+    def call(self, function_name, parameters, conversation_id=None, run=None, profile=None):
+        """(ok, result) of one tool call. Refuses a tool the profile was not offered
+        (a made-up call included); a tool's own error comes back as text, never raised."""
+        if function_name not in self.get_available_functions():
+            return False, "Not a Known Function."
+        if profile is None and conversation_id:
             from modules.profiles import profile_for_conversation
             from models.conversation_db import ConversationDB
-            if not profile_for_conversation(conversation_id, None, ConversationDB()).tool_allowed(function_name):
-                available_functions = []
+            profile = profile_for_conversation(conversation_id, None, ConversationDB())
+        if profile is not None and not profile.tool_allowed(function_name):
+            return False, "Not a Known Function."
+        try:
+            function = self.functions[function_name] = self.load_function(function_name)
+            accepted = inspect.signature(function).parameters
+            if '_run' in accepted and run is None:
+                return False, "Not a Known Function."
+            parameters = {k: v for k, v in dict(parameters or {}).items() if not k.startswith('_')}
+            if conversation_id and '_conversation_id' in accepted:
+                parameters['_conversation_id'] = conversation_id
+            if '_run' in accepted:
+                parameters['_run'] = run
+            return True, function(**parameters)
+        except Exception as e:
+            return False, f"Error executing the function: {str(e)}"
 
-        if function_name not in available_functions:
+    def execute_function(self, function_name, parameters, conversation_id=None):
+        ok, result = self.call(function_name, parameters, conversation_id=conversation_id)
+        if not ok and result == "Not a Known Function.":
             return {
                 "role": "system",
                 'address': self.thread_controller.get_address(),
@@ -82,26 +152,12 @@ class FunctionRegistry:
                 "source": "FunctionRegistry",
                 "conversationId": "",
             }
-        try:
-            self.functions[function_name] = self.load_function(function_name)
-
-            # Inject _conversation_id if the function accepts it
-            if conversation_id:
-                sig = inspect.signature(self.functions[function_name])
-                if '_conversation_id' in sig.parameters:
-                    parameters['_conversation_id'] = conversation_id
-
-            result = self.functions[function_name](**parameters)
-
-        except Exception as e:
+        if not ok:
             return {
                 "role": "system",
                 'address': self.thread_controller.get_address(),
                 "timestamp": self.get_current_timestamp(),
-                "content": {
-                    "type": "functionReturn",
-                    "value": f"Error executing the function: {str(e)}",
-                },
+                "content": {"type": "functionReturn", "value": result},
                 "source": "FunctionRegistry"
             }
 
@@ -188,57 +244,16 @@ class FunctionRegistry:
             return {}
 
     def get_function_declarations_for_tools(self):
-        """Get function declarations in OpenAI tools format."""
+        """The declarations in OpenAI tools format (what the API engines are given)."""
         tools = []
-
-        for function_name in self.get_available_functions():
-            try:
-                # Get basic function info
-                description = self.get_function_description(function_name)
-                param_info = self.get_function_parameters(function_name)
-
-                # Create OpenAI-compatible tool declaration
-                tool = {
-                    "type": "function",
-                    "function": {
-                        "name": function_name,
-                        "description": description,
-                        "parameters": {
-                            "type": "object",
-                            "properties": {},
-                            "required": []
-                        }
-                    }
-                }
-
-                # Add parameters
-                for param_name, param_data in param_info.items():
-                    # Skip internal/injected parameters
-                    if param_name == "api_manager" or param_name.startswith('_'):
-                        continue
-
-                    tool["function"]["parameters"]["properties"][param_name] = {
-                        "type": "string",
-                        "description": param_data.get("description", "")
-                    }
-
-                    if param_data.get("required", True):
-                        tool["function"]["parameters"]["required"].append(param_name)
-
-                # If no parameters were added, ensure we have empty properties (LMStudio requires this)
-                if not tool["function"]["parameters"]["properties"]:
-                    tool["function"]["parameters"] = {
-                        "type": "object",
-                        "properties": {}
-                    }
-
-                tools.append(tool)
-
-            except Exception as e:
-                # Log error but continue processing other functions
-                log_message_flow("FunctionRegistry", "SYSTEM", "error", None, f"Failed to load function '{function_name}': {str(e)}")
-                continue
-
+        for d in self.declarations():
+            parameters = dict(d["parameters"])
+            parameters.setdefault("required", [])
+            if not parameters["properties"]:
+                parameters = {"type": "object", "properties": {}}   # LM Studio wants it bare
+            tools.append({"type": "function",
+                          "function": {"name": d["name"], "description": d["description"],
+                                       "parameters": parameters}})
         return tools
 
     def receive_Message_FunctionRegistryr(self, message: dict):

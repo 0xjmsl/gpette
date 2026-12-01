@@ -488,7 +488,10 @@ class ClaudeCodeService(BaseLLMService):
             # `--strict-mcp-config` with no --mcp-config loads no MCP server, and
             # `--setting-sources project` skips the user's settings (their allow
             # rules and hooks). The disallowed list stays as a second fence.
-            cmd += ["--tools", "", "--strict-mcp-config", "--setting-sources", "project", "--safe-mode"]
+            # `--restricted`, not `--safe-mode`: both keep every CLAUDE.md, user
+            # skill and settings hook out, but --safe-mode also switches off an MCP
+            # server passed with --mcp-config (measured 2026-12-01, CLI 2.1.333).
+            cmd += ["--tools", "", "--strict-mcp-config", "--setting-sources", "project", "--restricted"]
             for t in profile.disallowed_tools:
                 cmd += ["--disallowedTools", t]
         else:
@@ -501,8 +504,19 @@ class ClaudeCodeService(BaseLLMService):
             # every CLAUDE.md, user and project alike; the bot's own CLAUDE.md is
             # then passed explicitly (bot_instructions below). Auth, tools and
             # permissions keep working.
+            # A profile with a tool list runs --restricted in place of --safe-mode:
+            # the same things stay out (measured 2026-12-01, CLI 2.1.333: user and
+            # folder CLAUDE.md, auto memory, the folder's skills, commands, agents,
+            # settings hooks and .mcp.json), an MCP server passed with --mcp-config
+            # still loads, and the file tools are held to the run's folder and its
+            # --add-dir (a tool named in --tools, Bash included, is kept and is not
+            # held by that). A "*" profile keeps --safe-mode: --restricted would
+            # drop the folder's settings file it relies on.
+            star = "*" in [t.strip() for t in profile.allowed_tools]
             if not profile.inherit_user_settings:
-                cmd += ["--setting-sources", "project", "--safe-mode"]
+                cmd += ["--setting-sources", "project", "--safe-mode" if star else "--restricted"]
+                if not star:
+                    cmd += ["--strict-mcp-config"]
             # Only the listed tools EXIST in the session (a rule like
             # "Read(./images/**)" makes Read available and limits it); without
             # this, read-only tools such as Glob work in the folder by default.
@@ -540,7 +554,7 @@ class ClaudeCodeService(BaseLLMService):
 
         prompt = profile.append_prompt or ""
         if not profile.inherit_user_settings:
-            # --safe-mode skipped the folder's CLAUDE.md: give it to the bot directly.
+            # The run loads no CLAUDE.md of its own: give the folder's to the bot directly.
             # per_inbox: one CLAUDE.md for the whole profile, in the parent folder
             # (each person's own folder holds only their things).
             own = self._bot_instructions(profile.workdir if getattr(profile, 'per_inbox', False)
@@ -549,6 +563,9 @@ class ClaudeCodeService(BaseLLMService):
                 prompt = (prompt + "\n\n" if prompt else "") + own
         if profile.no_tools:
             prompt = (prompt + " " if prompt else "") + (
+                "You cannot read files, view images, browse the web or run anything in "
+                "this chat. Never offer to. Your only tools are the gpette ones you are given."
+                if getattr(profile, 'tools', None) else
                 "You have no tools in this chat: you cannot read files, view images, "
                 "browse the web or run anything. Never offer to.")
         elif getattr(profile, 'knowledge', ''):
@@ -591,6 +608,22 @@ class ClaudeCodeService(BaseLLMService):
         # opening (summary + latest messages + the message) can pass the 32,767
         # characters Windows allows a command line, and text starting with
         # dashes can never be read as a flag.
+        # gpette's own tools (modules/function_registry.py), for a profile that lists
+        # `tools`: the run gets a key and is pointed at the tool server. Under
+        # --safe-mode (a "*" profile without the user's settings) the CLI loads no
+        # tool server, so that profile gets none.
+        run = None
+        if profile.inherit_user_settings or "--restricted" in cmd:
+            from server import tool_server
+            run = tool_server.open_run(conversation_id, profile)
+        elif getattr(profile, 'tools', None):
+            logging.warning(f"ClaudeCodeService: profile {profile.name} lists tools but runs "
+                            f"with --safe-mode, which loads no tool server; none given")
+        if run is not None:
+            cmd += ["--mcp-config", run.config_path]
+            for t in run.allowed_tools():
+                cmd += ["--allowedTools", t]
+
         cmd += ["-p"]
 
         cwd = workdir_for(profile, conversation_id)
@@ -599,7 +632,31 @@ class ClaudeCodeService(BaseLLMService):
                          conversation_id,
                          f"session={session_id or 'new'} profile={profile.name}")
 
-        result = subprocess.run(
+        try:
+            result = self._spawn(cmd, text, cwd, conversation_id, profile)
+        finally:
+            if run is not None:
+                tool_server.close_run(run)
+
+        # Always log raw CLI output for debugging
+        logging.info(
+            f"ClaudeCodeService: CLI raw output, conv={conversation_id}, "
+            f"returncode={result.returncode}, "
+            f"stdout_len={len(result.stdout)}, stderr_len={len(result.stderr)}, "
+            f"stdout_preview={result.stdout[:300]}"
+        )
+        parsed = self._parse_run(result, session_id, conversation_id, profile, digest)
+        if run is not None and run.silent:
+            # The `silent` tool was called: nothing is delivered, whatever the model
+            # wrote after it. The answer becomes the token that already means that.
+            logging.info(f"ClaudeCodeService: run of conv={conversation_id} called silent "
+                         f"(tools called: {[n for n, _ in run.calls]})")
+            parsed["result"] = "[NO_REPLY]"
+        return parsed
+
+    def _spawn(self, cmd, text, cwd, conversation_id, profile):
+        """The `claude` process of one run; returns when it ends."""
+        return subprocess.run(
             cmd,
             input=text,
             capture_output=True,
@@ -611,18 +668,15 @@ class ClaudeCodeService(BaseLLMService):
             # turn, without knowing any of the three.
             env={**os.environ, "GPETTE_CONVERSATION_ID": str(conversation_id or ""),
                  "GPETTE_PROFILE": profile.name,
-                 "GPETTE_TIMER_OWNER": (timer_binding(conversation_id) or ("", ""))[1]},
+                 "GPETTE_TIMER_OWNER": (timer_binding(conversation_id) or ("", ""))[1],
+                 # The documented switch for "load no CLAUDE.md, no auto memory":
+                 # a second fence under the mode flag above.
+                 **({} if profile.inherit_user_settings else {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"})},
             timeout=self._timeout_for(profile)
         )
 
-        # Always log raw CLI output for debugging
-        logging.info(
-            f"ClaudeCodeService: CLI raw output, conv={conversation_id}, "
-            f"returncode={result.returncode}, "
-            f"stdout_len={len(result.stdout)}, stderr_len={len(result.stderr)}, "
-            f"stdout_preview={result.stdout[:300]}"
-        )
-
+    def _parse_run(self, result, session_id, conversation_id, profile, digest):
+        """The CLI's JSON answer of a finished run; raises when the run failed."""
         if result.returncode != 0:
             stderr = result.stderr.strip()
             stdout = result.stdout.strip()
