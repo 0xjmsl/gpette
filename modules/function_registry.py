@@ -1,11 +1,42 @@
 import json
 import datetime
 import importlib.util
+import logging
 import os
 import ast
 import inspect
+import secrets
+import threading
 
+from modules import sending
 from utils.message_logger import log_message_flow
+
+SEND_WAIT = 150          # a call that runs inside a model's run waits this long for its outcome (s)
+PENDING = object()       # a call's answer comes later, through the queue
+
+
+class AskMain:
+    """What the `askMain` tool returns: the registry checks the request
+    (modules/admin_turn.py) and queues the wake-up for the profile's main."""
+
+
+class Surface:
+    """What the `showSurface` tool returns: the surface in A2UI Express. The registry
+    has it checked (modules/a2ui_block.py) and sends it like any message a tool sends."""
+
+    def __init__(self, express):
+        self.express = express
+
+
+class SurfaceLesson:
+    """What the `surfaceLesson` tool returns: the registry answers with the lesson of
+    the profile's own catalog (modules/a2ui_block.py)."""
+
+
+class Silence:
+    """What the `silent` tool returns: the registry tells the queue to keep the
+    model's next answer of this chat in the history and not send it."""
+    TEXT = "Ok. Nothing will be sent for this turn. End your turn now."
 
 # Every top-level .py in ./tools whose name does not start with "sys_" is a tool.
 # The function inside must have the file's name; its docstring is the description.
@@ -19,6 +50,11 @@ class FunctionRegistry:
         self.thread_controller = thread_controller
         self.functions = {}
         self.function_descriptions = {}
+        # Messages a tool asked to send that are on their way out: send id -> what the
+        # call needs to be answered when Send's outcome comes back through the queue.
+        self._sends = {}
+        self._sends_lock = threading.Lock()
+        self.on_sent = None             # (conversation id, block, profile) -> text for the result
 
     def get_available_functions(self):
         return [
@@ -95,6 +131,11 @@ class FunctionRegistry:
                 function = self.load_function(name)
                 if '_run' in inspect.signature(function).parameters and not with_run:
                     continue
+                # NEEDS = "<profile setting>" in a tool's file: offered only to a
+                # profile that has it (a profile is not told about what it may not do).
+                needs = function.__globals__.get('NEEDS')
+                if needs and profile is not None and not getattr(profile, needs, None):
+                    continue
                 described = self.get_function_parameters(name)
                 properties, required = {}, []
                 for pname, param in inspect.signature(function).parameters.items():
@@ -116,9 +157,16 @@ class FunctionRegistry:
                                  f"Failed to load function '{name}': {str(e)}")
         return out
 
-    def call(self, function_name, parameters, conversation_id=None, run=None, profile=None):
+    def call(self, function_name, parameters, conversation_id=None, run=None, profile=None,
+             tool_call_id=None):
         """(ok, result) of one tool call. Refuses a tool the profile was not offered
-        (a made-up call included); a tool's own error comes back as text, never raised."""
+        (a made-up call included); a tool's own error comes back as text, never raised.
+
+        A tool whose work is a message to send returns it (sending.Outgoing) and the
+        message goes out through the queue. A call made inside a model's run (no
+        `tool_call_id`) waits here for the outcome. A call that came through the queue
+        gives its `tool_call_id` and gets (True, PENDING): the outcome is queued as that
+        call's answer when it comes."""
         if function_name not in self.get_available_functions():
             return False, "Not a Known Function."
         if profile is None and conversation_id:
@@ -137,12 +185,134 @@ class FunctionRegistry:
                 parameters['_conversation_id'] = conversation_id
             if '_run' in accepted:
                 parameters['_run'] = run
-            return True, function(**parameters)
+            result = function(**parameters)
+            if isinstance(result, sending.Outgoing):
+                return self._send(result, conversation_id, profile, tool_call_id)
+            if isinstance(result, SurfaceLesson):
+                from modules import a2ui_block
+                text = a2ui_block.lesson(a2ui_block.spec_of(profile)) if getattr(profile, 'a2ui', False) else ""
+                return (True, text) if text else (False, "Surfaces are not available here.")
+            if isinstance(result, Surface):
+                return self._show_surface(result.express, conversation_id, profile, tool_call_id)
+            if isinstance(result, AskMain):
+                return self._ask_main(conversation_id, profile)
+            if isinstance(result, Silence):
+                if self.thread_controller is None or not conversation_id:
+                    return False, "There is no chat to stay silent in."
+                self.thread_controller.silence(conversation_id)
+                return True, Silence.TEXT
+            return True, result
         except Exception as e:
             return False, f"Error executing the function: {str(e)}"
 
-    def execute_function(self, function_name, parameters, conversation_id=None):
-        ok, result = self.call(function_name, parameters, conversation_id=conversation_id)
+    def _show_surface(self, express, conversation_id, profile, tool_call_id=None):
+        """A surface: checked against the profile's catalog, then out through the queue."""
+        from modules import a2ui_block
+        from models.conversation_db import ConversationDB
+        if not getattr(profile, 'a2ui', False):
+            return False, "Not sent: this profile may not send surfaces."
+        if conversation_id and ConversationDB().is_group_conversation(conversation_id):
+            return False, "Not sent: surfaces are for private chats."
+        outcome, value = a2ui_block.run(express, conversation_id, a2ui_block.spec_of(profile))
+        if outcome != 'send':
+            return False, value
+        block = sending.Outgoing(kind="chat", target="", a2ui=value['a2ui'], fallback=value['fallback'],
+                                 message=a2ui_block.stored_text(value))
+        return self._send(block, conversation_id, profile, tool_call_id)
+
+    def _ask_main(self, conversation_id, profile):
+        """The admin turn: the checks, then the wake-up goes into the queue for the main."""
+        from modules import admin_turn
+        from models.conversation_db import ConversationDB
+        if self.thread_controller is None or not conversation_id or not getattr(profile, 'admin_profile', ''):
+            return False, "Not asked: this profile has no main to ask."
+        try:
+            outcome = admin_turn.ask(profile, conversation_id, ConversationDB())
+        except Exception as e:
+            logging.exception("FunctionRegistry: askMain failed")
+            return False, f"Not asked: {type(e).__name__}: {e}"
+        if outcome.get("error"):
+            return False, outcome["error"]
+        if outcome.get("wake"):
+            self.thread_controller.add_message(outcome["wake"])
+        return True, "Your main was asked and will read your notes. Now answer the person."
+
+    # --- a tool's message: out through the queue, the outcome back by its id ----------
+
+    def _send(self, block, conversation_id, profile, tool_call_id=None):
+        what = sending.what_of(block)
+        if self.thread_controller is None or not conversation_id:
+            return False, f"Message NOT sent to {what}: there is no chat to send from."
+        free = 'a2ui' in block          # a surface has its own switch and no budget
+        if not free and not getattr(profile, 'send', False):
+            return False, "Not sent: this profile may not send messages."
+        if not free and sending.left(conversation_id) <= 0:
+            return False, f"Not sent to {what}: no sends left in this turn."
+        send_id = secrets.token_hex(8)
+        entry = {"block": block, "conversation_id": conversation_id, "profile": profile,
+                 "tool_call_id": tool_call_id, "outcome": None,
+                 "event": None if tool_call_id else threading.Event()}
+        with self._sends_lock:
+            self._sends[send_id] = entry
+        self.thread_controller.add_message({
+            "role": "assistant",
+            "source": "FunctionRegistry",
+            "target": "SocketIO",
+            "conversationId": conversation_id,
+            "timestamp": self.get_current_timestamp(),
+            "content": {"type": "text", "value": block.get("message", "")},
+            "send": {"id": send_id, "block": block, "profile": profile},
+        })
+        if tool_call_id:
+            return True, PENDING
+        if not entry["event"].wait(SEND_WAIT):
+            with self._sends_lock:
+                self._sends.pop(send_id, None)
+            return False, f"Message to {what}: no confirmation came back in {SEND_WAIT} s."
+        return entry["outcome"]
+
+    def _send_outcome(self, sent):
+        """Send's outcome for one message: answer the call that asked for it."""
+        with self._sends_lock:
+            entry = self._sends.pop(sent.get("id"), None)
+        if entry is None:
+            logging.warning(f"FunctionRegistry: an outcome for no waiting call ({sent.get('id')})")
+            return
+        block, conversation_id = entry["block"], entry["conversation_id"]
+        what = sending.what_of(block)
+        free = 'a2ui' in block
+        left_line = "" if free else " " + sending._left_line(conversation_id)
+        if sent.get("ok"):
+            if not free:
+                sending._use(conversation_id)
+                left_line = " " + sending._left_line(conversation_id)
+            extra = ""
+            if self.on_sent:
+                try:
+                    extra = self.on_sent(sent.get("conversation"), block, entry["profile"]) or ""
+                except Exception:
+                    logging.exception("FunctionRegistry: on_sent failed (the message did leave)")
+            text = f"{sending.label_of(block)} sent to {what}.{(' ' + extra) if extra else ''}{left_line}"
+        else:
+            text = f"{sending.label_of(block)} NOT sent to {what}: {sent.get('why')}.{left_line}"
+        if entry["event"] is not None:              # the call is waiting inside a model's run
+            entry["outcome"] = (bool(sent.get("ok")), text)
+            entry["event"].set()
+            return
+        self.thread_controller.add_message({        # the call came through the queue: its answer
+            "role": "tool",
+            "tool_call_id": entry["tool_call_id"],
+            "content": text,
+            "timestamp": self.get_current_timestamp(),
+            "source": "FunctionRegistry",
+            "conversationId": conversation_id,
+        })
+
+    def execute_function(self, function_name, parameters, conversation_id=None, tool_call_id=None):
+        ok, result = self.call(function_name, parameters, conversation_id=conversation_id,
+                               tool_call_id=tool_call_id)
+        if result is PENDING:
+            return None
         if not ok and result == "Not a Known Function.":
             return {
                 "role": "system",
@@ -243,10 +413,10 @@ class FunctionRegistry:
             log_message_flow("FunctionRegistry", "SYSTEM", "error", None, f"param extraction failed: {function_name}")
             return {}
 
-    def get_function_declarations_for_tools(self):
+    def get_function_declarations_for_tools(self, profile=None):
         """The declarations in OpenAI tools format (what the API engines are given)."""
         tools = []
-        for d in self.declarations():
+        for d in self.declarations(profile):
             parameters = dict(d["parameters"])
             parameters.setdefault("required", [])
             if not parameters["properties"]:
@@ -258,6 +428,9 @@ class FunctionRegistry:
 
     def receive_Message_FunctionRegistryr(self, message: dict):
         conversationId = message.get("conversationId")
+
+        if message.get("sent"):                 # Send's outcome for a tool's message
+            return self._send_outcome(message["sent"])
 
         if message.get("tool_calls"):
             tool_calls = message["tool_calls"]
@@ -290,8 +463,11 @@ class FunctionRegistry:
                     
                     # Execute function and create tool response
                     result = self.execute_function(
-                        function_name, parameters, conversation_id=conversationId
+                        function_name, parameters, conversation_id=conversationId,
+                        tool_call_id=tool_call_id or "call"
                     )
+                    if result is None:          # a message on its way out: answered by its outcome
+                        continue
 
                     # Convert to tool response format
                     tool_result = {

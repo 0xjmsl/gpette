@@ -7,12 +7,14 @@ import logging
 
 from models.conversation_db import ConversationDB
 from modules.thread_joins import get_group
-from modules import transcripts, send_block, admin_turn
+from modules import transcripts, sending, admin_turn
 from modules import a2ui_block
 
 from utils.message_logger import log_message_flow, truncate_message
 
 STACK_MAX_WAIT = 60      # a chat that never goes quiet still gets its turn after this (s)
+TOOL_ANSWER_WAIT = 120   # a tool call whose answer never comes stops holding its chat after this (s)
+NO_ANSWER_TOOLS = ('reset_chat', 'dontReply')   # calls the function registry never answers
 
 class ThreadController:
     def __init__(self, max_continuous_non_user_messages=50):
@@ -31,6 +33,15 @@ class ThreadController:
         # Stacking: when did the last stackable message of each conversation arrive
         self._last_arrival = {}
 
+        # The hold. Messages on their way to the model wait here (message, when it
+        # came) while a model runs or their chat is not quiet yet; everything else is
+        # passed on as its turn comes. Only the worker touches _held and _open_calls.
+        self._held = []
+        self._busy = 0                  # model runs going on (chat_controller counts them)
+        self._busy_lock = threading.Lock()
+        self._open_calls = {}           # conversation -> [tool calls not answered yet, since when]
+        self._silenced = set()          # chats whose model's next answer is stored, not sent
+
         logging.info("ThreadController initialized")
 
     def add_message(self, message: Dict[str, Any]):
@@ -47,11 +58,17 @@ class ThreadController:
             logging.warning("Skipping message without conversation ID")
             return
 
+        # Addressed to one handler (`target`): a tool's message on its way to Send, or
+        # Send's outcome on its way back to the function registry. Queued as it is.
+        if message.get('target'):
+            self.message_queue.put(message)
+            return
+
         # Track continuous non-user messages per conversation (rate limiting)
         # Skip rate limiting for Proactive messages from the ProactiveSystem
         is_proactive = message['role'] == 'Proactive' or message.get('source') == 'ProactiveSystem'
 
-        # An [ADMIN_TURN] wake-up is written by gpette, not by a person: it counts.
+        # An admin wake-up is written by gpette, not by a person: it counts.
         if message['role'] == 'user' and not admin_turn.is_wake(message):
             logging.info(f"Message from user in conversation {conversation_id}")
             if conversation_id in self.conversation_message_counters:
@@ -80,6 +97,13 @@ class ThreadController:
 
         if self._stackable(message):
             self._last_arrival[conversation_id] = time.monotonic()
+
+        if (message.get('role') == 'assistant' and message.get('source') == 'ChatController'
+                and not message.get('tool_calls')):
+            with self._busy_lock:
+                if conversation_id in self._silenced:
+                    self._silenced.discard(conversation_id)
+                    message['silent'] = True
 
         # Add message to queue
         logging.info(f"Adding message to queue: conversation={conversation_id}, role={message.get('role')}")
@@ -118,6 +142,26 @@ class ThreadController:
             logging.error(f"Error storing message: {e}")
         transcripts.record(message, message.get('kind'))
 
+    def model_busy(self, busy: bool):
+        """The chat controller says a model run began (True) or ended (False). While
+        one is going on, the messages for the model wait."""
+        with self._busy_lock:
+            self._busy = max(0, self._busy + (1 if busy else -1))
+            if not busy:
+                self._silenced.clear()      # a run that ended with no answer leaves no mark behind
+
+    def silence(self, conversation_id):
+        """The `silent` tool: the next answer of this chat's model is kept in the
+        history and not sent."""
+        with self._busy_lock:
+            self._silenced.add(conversation_id)
+
+    @staticmethod
+    def _for_model(message):
+        """A message on its way to the model: a person's, a timer fire, a tool's answer."""
+        return (message.get('role') in ('user', 'Proactive', 'tool')
+                and message.get('source') != 'ChatController')
+
     def register_handler(self, handler_name: str, handler: Callable):
         """Register a handler function for message processing"""
         logging.info(f"Registering handler: {handler_name}")
@@ -137,18 +181,32 @@ class ThreadController:
         conversation_id = message.get('conversationId')
         logging.info(f"Processing message: conversation={conversation_id}, role={message.get('role')}")
 
-        # A natural prompt starts a turn and sets its [SEND_XMTP_MESSAGE] budget: a timer
-        # fire, a person's message(s) or an [ADMIN_TURN] wake-up, each stacked one counted.
-        # A tool result (a send's result included) is not one and adds nothing.
+        # Addressed to one handler: only that one gets it. What it carries is kept in
+        # the history by whoever acts on it (a sent message is stored once it left).
+        target = message.get('target')
+        if target:
+            handler = self.handlers.get(target)
+            if handler is None:
+                logging.error(f"No handler '{target}' for a message addressed to it")
+                return
+            try:
+                handler(message)
+            except Exception as e:
+                logging.error(f"Error in handler {target}: {e}")
+            return
+
+        # A natural prompt starts a turn and sets its budget of sends (modules/sending.py):
+        # a timer fire, a person's message(s) or an admin wake-up, each stacked one counted.
+        # A tool's answer is not one and adds nothing.
         stacked = len(message.get('batch') or [])
         if message.get('role') == 'Proactive':
-            send_block.start_turn(conversation_id, stacked + 1)     # the fire + what rode along
+            sending.start_turn(conversation_id, stacked + 1)     # the fire + what rode along
         elif (message.get('role') == 'user'
                 and message.get('source', 'SocketIO') in ('SocketIO', admin_turn.SOURCE)
                 and message.get('contentType') != 'readReceipt'):
-            send_block.start_turn(conversation_id, stacked or 1)
+            sending.start_turn(conversation_id, stacked or 1)
         if message.get('role') in ('Proactive', 'user'):
-            a2ui_block.start_turn(conversation_id)                  # failed <a2ui> blocks count per turn
+            a2ui_block.start_turn(conversation_id)                  # refused surfaces count per turn
         for m in (message.get('batch') or [message]):
             admin_turn.done(m)              # its turn begins: the same person may ask again
 
@@ -162,6 +220,7 @@ class ThreadController:
         
         # Check for reset_chat function call (backward compatibility)
         message_source = message.get('source', 'unknown')
+        self._note_tool_calls(message)
         
         # Check for reset_chat in tool_calls (OpenAI standard)
         if message_source == 'ChatController' and message.get('tool_calls'):
@@ -183,11 +242,15 @@ class ThreadController:
         for handler_name, handler in self.handlers.items():
             if handler_name != message_source:  # Skip if handler name matches message source
                 if handler_name == 'SocketIO' and message_source in (
-                        'FunctionRegistry', send_block.SOURCE, a2ui_block.SOURCE,
-                        admin_turn.SOURCE, admin_turn.RESULT_SOURCE):
+                        'FunctionRegistry', sending.SOURCE,
+                        admin_turn.SOURCE):
                     continue        # a tool result or a wake-up is for the model, never for the chat
 
                 if message.get('role') == 'Proactive' and handler_name == 'SocketIO':
+                    continue
+
+                if message.get('silent') and handler_name == 'SocketIO':
+                    logging.info(f"Silent answer kept, not sent: conversation={conversation_id}")
                     continue
 
                 if message_source == 'ChatController' and message.get('tool_calls') and handler_name == 'SocketIO':
@@ -274,13 +337,14 @@ class ThreadController:
     # own id per inbox (modules/inboxes.py), so a batch is always one chat for one bot.
     #
     # A timer fire of the same chat joins the stack too (since 2026-11-20): a person's
-    # messages, [ADMIN_TURN] wake-ups and a timer fire all call the same profile to
+    # messages, admin wake-ups and a timer fire all call the same profile to
     # action, so whatever is waiting when the chat's turn comes is ONE run. The fire
     # carries the others (`batch`) and runs on the timer path. Same profile is given,
     # in a DM and in a group alike: a chat has one profile (a group is matched by its
     # own id, never by who writes), a timer runs only as its chat's profile, and a
     # wake-up for another profile is dropped from the stack (chat_controller). Not a
-    # skip_session timer (it runs with no chat behind it). One fire per run.
+    # skip_session timer (it runs with no chat behind it). A second fire of the chat
+    # rides along like any other waiting message.
 
     @staticmethod
     def _timer_fire(message):
@@ -293,7 +357,7 @@ class ThreadController:
     @staticmethod
     def _stackable(message):
         """A person's text message (not a file, a receipt, a tool result or a timer),
-        or an [ADMIN_TURN] wake-up: both wait for the chat's turn and are answered together."""
+        or an admin wake-up: both wait for the chat's turn and are answered together."""
         if message.get('batch') or not message.get('conversationId') or message.get('role') != 'user':
             return False
         if admin_turn.is_wake(message):
@@ -302,55 +366,126 @@ class ThreadController:
                 and message.get('contentType') in (None, '', 'text')
                 and message.get('source', 'SocketIO') == 'SocketIO')
 
-    def _wait_quiet(self, conversation_id):
+    def _quiet(self, conversation_id, since):
+        """True when the chat has been quiet for its stack_secs, or has waited long enough."""
         from config import Config
         from modules import profiles
         secs = profiles.setting(conversation_id, 'stack_secs', getattr(Config, 'STACK_SECS', 0))
         if secs <= 0:
-            return
-        start = time.monotonic()
-        while True:
-            left = self._last_arrival.get(conversation_id, 0) + secs - time.monotonic()
-            if left <= 0 or time.monotonic() - start >= STACK_MAX_WAIT:
-                return
-            time.sleep(min(left, 0.25))
+            return True
+        now = time.monotonic()
+        return self._last_arrival.get(conversation_id, 0) + secs <= now or now - since >= STACK_MAX_WAIT
 
-    def _take_stack(self, first):
+    def _note_tool_calls(self, message):
+        """The model asked for tools: its chat waits for their answers (see _waits_for_tool)."""
+        if message.get('source') != 'ChatController' or not message.get('tool_calls'):
+            return
+        calls = message['tool_calls']
+        if isinstance(calls, str):
+            try:
+                calls = json.loads(calls)
+            except Exception:
+                return
+        if not isinstance(calls, list):
+            return
+        n = sum(1 for c in calls if (c.get('function') or {}).get('name') not in NO_ANSWER_TOOLS)
+        if n:
+            self._open_calls[message.get('conversationId')] = [n, time.monotonic()]
+
+    def _waits_for_tool(self, message):
+        """True when this message must wait because its chat's model asked for a tool
+        and the answer is not back: the answer goes to the model first. A profile can
+        switch this off with `tool_answer_hold = 0` (a model that takes them in any order)."""
+        conv = message.get('conversationId')
+        entry = self._open_calls.get(conv)
+        if not entry:
+            return False
+        if time.monotonic() - entry[1] >= TOOL_ANSWER_WAIT:
+            del self._open_calls[conv]
+            return False
+        if message.get('role') == 'tool':
+            return False
+        from config import Config
+        from modules import profiles
+        return profiles.setting(conv, 'tool_answer_hold', getattr(Config, 'TOOL_ANSWER_HOLD', 1)) > 0
+
+    def _next_turn(self):
+        """The next message for the model, taken out of the hold with what shares its
+        turn, or None when the model is running or nothing is ready."""
+        with self._busy_lock:
+            if self._busy:
+                return None
+        for i, (message, since) in enumerate(self._held):
+            if self._waits_for_tool(message):
+                continue
+            conv = message.get('conversationId')
+            if self._only_reactions(conv):
+                continue
+            if self._stackable(message) and not self._quiet(conv, since):
+                return None
+            del self._held[i]
+            if message.get('role') == 'tool' and conv in self._open_calls:
+                self._open_calls[conv][0] -= 1
+                if self._open_calls[conv][0] <= 0:
+                    del self._open_calls[conv]
+            if self._stackable(message) or self._timer_fire(message):
+                return self._stack(message, since)
+            return message
+        return None
+
+    # --- held reactions ----------------------------------------------------------------
+    # With `hold_reactions = 1` (the profile's, else [server]) a reaction alone does not
+    # start a turn: while everything a chat has waiting is reactions, the chat is skipped.
+    # They stay in the hold and go with that chat's next message or timer fire, which
+    # take every waiting message of the chat (_take_stack). They live in memory only:
+    # a restart drops the ones not delivered yet.
+
+    def _only_reactions(self, conversation_id):
+        """True when this chat holds reactions and nothing else, and its profile holds them."""
+        waiting = [m for m, _ in self._held if m.get('conversationId') == conversation_id]
+        if not waiting or not all(m.get('isReaction') for m in waiting):
+            return False
+        from config import Config
+        from modules import profiles
+        return profiles.setting(conversation_id, 'hold_reactions', getattr(Config, 'HOLD_REACTIONS', 0)) > 0
+
+    def _take_stack(self, first, first_since=None):
         """(timer fire or None, messages): `first` plus every later message of its chat
-        that can share the turn, taken out of the queue in order. Stops at the chat's
-        first message that cannot (a file, a second timer fire), so the chat's order
-        is kept."""
+        that can share the turn, taken out of the hold in order. The first timer fire
+        carries the turn; a later one is one of the messages. Stops at the chat's first
+        message that cannot share a turn (a file), so the chat's order is kept. A held
+        reaction that came before `first` goes before it (arrival order)."""
         conv = first.get('conversationId')
         timer = first if self._timer_fire(first) else None
+        before = []
         batch = [] if timer else [first]
-        q = self.message_queue
-        with q.mutex:
-            keep = []
-            blocked = False
-            for m in list(q.queue):
-                if not blocked and m.get('conversationId') == conv:
-                    if self._stackable(m):
+        keep = []
+        blocked = False
+        for entry in self._held:
+            m = entry[0]
+            if not blocked and m.get('conversationId') == conv:
+                if self._stackable(m):
+                    if m.get('isReaction') and first_since is not None and entry[1] < first_since:
+                        before.append(m)
+                    else:
                         batch.append(m)
-                        continue
-                    if timer is None and self._timer_fire(m):
+                    continue
+                if self._timer_fire(m):
+                    if timer is None:
                         timer = m
-                        continue
-                    blocked = True
-                keep.append(m)
-            taken = len(batch) + (1 if timer is not None else 0) - 1
-            if taken:
-                q.queue.clear()
-                q.queue.extend(keep)
-                q.unfinished_tasks -= taken
-        return timer, batch
+                    else:
+                        batch.append(m)
+                    continue
+                blocked = True
+            keep.append(entry)
+        self._held = keep
+        return timer, before + batch
 
-    def _stack(self, message):
+    def _stack(self, message, since=None):
         """The message to process: `message` itself, one message carrying the batch,
         or a timer fire carrying the chat's waiting messages."""
         conv = message.get('conversationId')
-        if not self._timer_fire(message):
-            self._wait_quiet(conv)
-        timer, batch = self._take_stack(message)
+        timer, batch = self._take_stack(message, since)
         if timer is not None:
             if not batch:
                 return timer
@@ -381,11 +516,24 @@ class ThreadController:
         logging.info("Starting message processing thread")
         while True:
             try:
-                message = self.message_queue.get()
-                logging.info(f"Got message from queue: conversation={message.get('conversationId')}, role={message.get('role')}")
-                if self._stackable(message) or self._timer_fire(message):
-                    message = self._stack(message)
-                self.process_message(message)
+                try:
+                    # with messages on hold, look again shortly: the model may be free
+                    message = self.message_queue.get(timeout=0.1 if self._held else None)
+                except queue.Empty:
+                    message = None
+                while message is not None:      # everything that is waiting, in order
+                    logging.info(f"Got message from queue: conversation={message.get('conversationId')}, role={message.get('role')}")
+                    if self._for_model(message):
+                        self._held.append((message, time.monotonic()))
+                    else:
+                        self.process_message(message)
+                    try:
+                        message = self.message_queue.get_nowait()
+                    except queue.Empty:
+                        message = None
+                turn = self._next_turn()
+                if turn is not None:
+                    self.process_message(turn)
             except Exception as e:
                 logging.error(f"Error in message processing loop: {e}")
 

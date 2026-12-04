@@ -1,8 +1,12 @@
-def silent(_run=None):
+from modules.function_registry import Silence
+
+
+def silent():
     """
     Send nothing in answer to this turn. Call it when no message should go to the chat
     (a timer fire with nothing to report, a message that needs no answer). After it,
-    nothing you write in this turn is delivered, so call it last and then stop.
+    your next answer is kept in the chat's history and not delivered, so call it last
+    and then stop.
     Do not use it when a person is waiting for an answer.
 
     Parameters:
@@ -11,5 +15,4 @@ def silent(_run=None):
     Returns:
         str: Confirmation that nothing will be sent
     """
-    _run.silent = True
-    return "Ok. Nothing will be sent for this turn. End your turn now."
+    return Silence()

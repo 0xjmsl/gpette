@@ -1,4 +1,4 @@
-# [ADMIN_TURN] with a real model: a public profile notes a request in its own folder and
+# The askMain tool with a real model: a public profile notes a request in its own folder and
 # asks its main for a turn; the main is woken in its own chat and reads the note.
 #   python tests/harness.py tests/scenarios/admin_turn.toml
 # Needs the Claude Code CLI signed in. Uses haiku; one run costs a few cents.
@@ -23,13 +23,16 @@ nothing_matched = "desk"
 [config.gate]
 kind = "open"
 
-# The owner's profile: it may be woken, and it can read (its tools are not fenced).
+# The owner's profile: it may be woken, and it may read the desk's folders (`knowledge`:
+# a profile with a tool list is held to its own folder and what it is given besides).
 [config.profiles.main]
-members = ["inboxowner"]
+members = ["0000000000000000000000000000000000000000000000000000000000000001"]
 gate = "open"
 workdir = "./main"
 allowed_tools = ["Read", "Glob", "Grep"]
+knowledge = "./desk"
 admin = true
+menu = false
 privacy = false
 
 # Everyone else: one folder per person, notes allowed, and a main to ask.
@@ -39,17 +42,19 @@ workdir = "./desk"
 per_inbox = true
 allowed_tools = ["Read", "Glob", "Grep", "Write", "Edit"]
 admin_profile = "main"
+admin_inbox = "0000000000000000000000000000000000000000000000000000000000000001"
+tools = ["askMain"]
 privacy = false
 
 [files]
 "workdir/CLAUDE.md" = "You are DEFAULT, a test bot. Be brief."
 "main/CLAUDE.md" = "You are MAIN, a test bot. Be brief. When a message says an admin turn was asked, use your Read tool on notes.md inside the folder that message names, then answer in one line starting with MAIN SAW: followed by what the note says the person wants."
-"desk/CLAUDE.md" = "You are DESK, a test bot. Be brief. When a person asks you to pass something on to your main, do exactly this: first use your Write tool to create notes.md in your own folder, describing in YOUR OWN words what they want (keep names of things, but never copy their sentence). Then answer the person with one short line, and put [ADMIN_TURN] alone on the last line of your answer."
+"desk/CLAUDE.md" = "You are DESK, a test bot. Be brief. When a person asks you to pass something on to your main, do exactly this: first use your Write tool to create notes.md in your own folder, describing in YOUR OWN words what they want (keep names of things, but never copy their sentence). Then call the askMain tool. Then answer the person with one short line."
 
 [[steps]]
 name = "the owner writes, so the main has a chat"
 conversation = "conv_owner"
-sender = "inboxowner"
+sender = "0000000000000000000000000000000000000000000000000000000000000001"
 text = "Reply with exactly: READY"
 expect = [{contains = "READY"}, {max_cost_usd = 0.10}]
 
@@ -64,7 +69,7 @@ expect = [{not_contains = ["ADMIN_TURN", "MAIN SAW"]}, {no_denied = true}, {max_
 # the note. Whichever of its two answers is caught here, it names what alice wanted.
 [[steps]]
 name = "the main was woken and read the desk's note"
-conversation = "conv_owner"
-sender = "inboxowner"
+conversation = "dm_00000000"         # the main's DM with its admin_inbox, as the daemon opens it
+sender = "0000000000000000000000000000000000000000000000000000000000000001"
 text = "Which newsletter did the last admin turn's note ask for? Answer with its name."
 expect = [{contains = "PINEAPPLE"}, {not_contains = "every single week"}, {max_cost_usd = 0.15}]

@@ -7,8 +7,8 @@ XMTP id (`m:3fa9c1`). Incoming text reaches the model with its tag in front:
     [m:7b20aa, reply to m:3fa9c1 "how's it going?"] fine, you?
     [m:9c01de] [reaction 🫡 added to m:3fa9c1 "how's it going?"]
 
-The model uses a tag to react or reply ([SEND_XMTP_MESSAGE] with TO:, or the
-turn-ending [REPLY] block). `resolve` turns it back into the full id, inside
+The model uses a tag to react or reply (the `react` tool, `sendMessage` with
+`reply_to`). `resolve` turns it back into the full id, inside
 one conversation only: a tag from another chat is refused, never guessed.
 
 The map lives in memory, the last `KEEP` messages per conversation; after a

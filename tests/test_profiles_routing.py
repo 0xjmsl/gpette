@@ -154,7 +154,7 @@ check("the public profile names its main", pub.admin_profile == "bot_main", pub.
 # --- the admin link: checked at boot and at each use ----------------------------------
 profiles.check_config()
 check("a good config passes the boot check", True)
-check("the public profile's [ADMIN_TURN] goes to its main",
+check("the public profile's askMain goes to its main",
       profiles.admin_target(pub) == ("bot_main", None), profiles.admin_target(pub))
 t, why = profiles.admin_target("club")
 check("a profile with no admin_profile has no target", t is None and "no admin_profile" in why, why)

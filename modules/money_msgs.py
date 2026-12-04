@@ -8,7 +8,7 @@ Two XMTP message kinds carry money matters, and xmtp_daemon passes both:
   wallet apps show as a card with a pay button.
 
 Incoming, each becomes one line of text for the model. Outgoing, the model writes
-them as kinds of `[SEND_XMTP_MESSAGE]` (modules/send_block.py):
+them with the `sendReceipt` and `sendRequest` tools (modules/sending.py):
 
     {INBOXID: <id>,
     RECEIPT: <transaction hash>,
@@ -21,7 +21,7 @@ A receipt is the sender's word. Nothing here reads a chain: whoever acts on a
 receipt checks the transaction by its hash first. A request only asks: nothing
 moves until the person who receives it approves it in their own wallet.
 
-`[money]` in the config names the network and token used when a block does not:
+`[money]` in the config names the network and token used when a call does not:
 `network` (chain id), `token`, `decimals`, `token_address`.
 """
 import re
@@ -159,14 +159,14 @@ def incoming_line(envelope):
 # --- outgoing: what the daemon is asked to send -------------------------------------------
 
 def _token(fields):
-    """(symbol, decimals) for a block, from its own fields or the config."""
+    """(symbol, decimals) for a message, from its own fields or the config."""
     symbol = str(fields.get('token') or _default('MONEY_TOKEN', 'OX')).strip()
     decimals = _int(fields.get('decimals'), _int(_default('MONEY_DECIMALS', 18), 18))
     return symbol, decimals
 
 
 def receipt_body(fields):
-    """({'contentType', 'transactionReference'}, summary) for a RECEIPT block, or (None, why).
+    """({'contentType', 'transactionReference'}, summary) for a receipt, or (None, why).
 
     `fields`: hash, and optionally amount + payer + payee (all three, or none: apps that
     read receipts strictly refuse half-filled details), token, decimals, network."""
@@ -200,7 +200,7 @@ def receipt_body(fields):
 
 
 def request_body(fields):
-    """({'contentType', 'walletSendCalls'}, summary) for a REQUEST block, or (None, why).
+    """({'contentType', 'walletSendCalls'}, summary) for a request, or (None, why).
 
     `fields`: amount, payto, and optionally token, decimals, tokenaddress, network,
     payer (the account expected to pay), note. One token transfer to `payto`."""

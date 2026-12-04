@@ -1,0 +1,60 @@
+# gpette's own tools on a local model (LM Studio): a tool call and its answer through the
+# queue, a message sent mid-turn, a message to another inbox, a silent turn, and a
+# surface the person's app draws (needs pip install a2ui-agent-sdk).
+# Start LM Studio's server with a model that can call tools, set its address below.
+#   python tests/harness.py tests/scenarios/tools_local_model.toml
+[harness]
+quiet_secs = 12          # a message sent mid-turn is followed by the answer
+step_timeout = 300
+no_reply_wait = 20
+
+[config.llm]
+provider = "lmstudio"
+lmstudio_host = "http://127.0.0.1:1234/v1"
+
+[config.server]
+stack_secs = 0
+
+[config.gate]
+kind = "open"
+
+[config.profiles.main]
+members = ["inboxowner"]
+gate = "open"
+send = true
+a2ui = true
+
+[[steps]]
+name = "a tool call and its answer"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Call the listTimers tool and tell me what it returned."
+expect = [{contains = "timer"}]
+
+[[steps]]
+name = "a message mid-turn, then the answer"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the sendMessage tool to send me the text PART-ONE (no inbox_id, no group_id). When the tool answers, reply with the text PART-TWO."
+expect = [{contains = ["PART-ONE", "PART-TWO"]}]
+
+[[steps]]
+name = "a message to another inbox"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the sendMessage tool with inbox_id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and the message HELLO-THERE. Then tell me exactly what the tool answered."
+expect = [{contains = "sent"}]
+
+[[steps]]
+name = "a silent turn"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Call the silent tool now. After it answers, write only the word DONE."
+expect = [{no_reply = true}]
+
+[[steps]]
+name = "a surface"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the showSurface tool to show me a card with the text HELLO-CARD and one button labelled OK. When the tool answers, write only: the tool said, followed by its answer."
+expect = [{contains = "Surface sent"}]

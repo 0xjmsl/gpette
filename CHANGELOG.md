@@ -2,6 +2,21 @@
 
 Newest first. gpette has no version numbers yet: entries are dated, and `main` is what runs.
 
+## 2026-12-04
+
+### Changed
+
+- **The text blocks are gone: everything a bot does is a tool.** gpette no longer reads a model's answer for `[SEND_XMTP_MESSAGE]`, `[REPLY]`, `[ADMIN_TURN]` or `<a2ui>`; written in an answer they are now sent as plain text. In their place: `sendMessage` (with `reply_to` for a reply), `react`, `sendReceipt`, `sendRequest`, `askMain`, `showSurface` with `surfaceLesson`, and `silent`. The same tools on every engine. **Before updating, give each profile its `tools` list and rewrite any instruction file that teaches the blocks** (README: Tools).
+- **A Claude Code profile gets gpette's tools only by listing them** (`tools = ["sendMessage", "silent"]`). The run is pointed at a tool server inside gpette and sees them as `mcp__gpette__<name>`. An API or local profile with no list still gets all.
+- **`[NO_REPLY]` is a per-profile switch**, `no_reply_token`. Not written, it is on only for a profile that cannot be given tools. Everyone else stays silent with the `silent` tool.
+- **A model's run no longer holds the queue.** Each turn runs on its own thread, one run at a time, so a tool's message is sent while the run goes on and the call is answered "sent" or "not sent" and why.
+
+### New
+
+- **`hold_reactions`** (`[server]` or a profile): a reaction alone starts no turn. It waits and arrives with the chat's next message.
+- **`tool_answer_hold`**: a chat whose model asked for a tool holds its other messages until the answer arrives.
+- `debug_tools/lm_proxy.py`: a small proxy that records what gpette sends a model server and what comes back.
+
 ## 2026-11-28
 
 ### New

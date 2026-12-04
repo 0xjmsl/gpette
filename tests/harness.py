@@ -110,6 +110,12 @@ class FakeDaemon:
                         daemon.sent.append((time.monotonic(), body))
                         daemon.cond.notify_all()
                     self._reply(200, {"id": uuid.uuid4().hex})
+                elif self.path.startswith("/dm"):
+                    try:
+                        inbox = str(json.loads(raw or b"{}").get("inboxId") or "")
+                    except json.JSONDecodeError:
+                        inbox = ""
+                    self._reply(200, {"conversationId": "dm_" + inbox[:8], "peerInboxId": inbox})
                 elif self.path.startswith("/api/init"):
                     self._reply(200, {"ok": True})
                 else:

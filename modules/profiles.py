@@ -41,9 +41,9 @@ Every profile key is optional and falls back to the top-level value:
     privacy             true = never reveal paths, user names, machine or config details
     inherit_user_settings   true = load the host user's Claude Code settings, CLAUDE.md and
                         memory (owner-only; default from [claude_code], never for groups)
-    admin               true = other profiles may wake this one ([ADMIN_TURN]). It grants
+    admin               true = other profiles may wake this one (the askMain tool). It grants
                         nothing else: tools and folder stay what the profile says
-    admin_profile       the profile this one's [ADMIN_TURN] wakes ('' = none). It must exist
+    admin_profile       the profile this one's askMain wakes ('' = none). It must exist
                         and have admin = true: checked at boot and again at each use
     admin_inbox         with admin_profile: the inbox id the main is woken FOR. The wake-up
                         goes to the main's DM with exactly this inbox (opened through the
@@ -57,16 +57,19 @@ Every profile key is optional and falls back to the top-level value:
                         profile's instructions are then `<workdir>/CLAUDE.md`, one file for all
     knowledge           a folder every run of this profile may also read (Claude Code --add-dir)
     public_profile      the profile that answers the people THIS profile writes to first
-                        ([SEND_XMTP_MESSAGE]). It must be per_inbox and hold no power (no admin,
+                        (the sendMessage tool). It must be per_inbox and hold no power (no admin,
                         send, menu, inherit_user_settings or "*" tools): the only kind of
                         profile gpette ever puts someone in by itself
     send                true = this profile may write to other inboxes and registered groups
-                        with [SEND_XMTP_MESSAGE] (modules/send_block.py). Off unless written;
-                        Claude Code profiles only
+                        with the sending tools (modules/sending.py). Off unless written
+    no_reply_token      true = an answer that is exactly [NO_REPLY] sends nothing, and the
+                        profile is told so. For a profile that cannot be given the `silent`
+                        tool. Not written = on only for a Claude Code profile that loads no
+                        tool server (allowed_tools "*" without inherit_user_settings)
     a2ui                true = this profile may answer with an interface the person's app
-                        draws (an <a2ui> block, modules/a2ui_block.py). Private chats only;
+                        draws (the showSurface tool, modules/a2ui_block.py). Private chats only;
                         needs `pip install a2ui-agent-sdk`. Off unless written
-    a2ui_catalog        the catalog this profile writes its <a2ui> blocks for: the path of a
+    a2ui_catalog        the catalog this profile writes its surfaces for: the path of a
                         catalog document (the JSON file a catalog is published as). The app
                         must draw that catalog. Without it: A2UI's basic catalog
     a2ui_draws          what the app draws of that catalog, when not all of it: the path of a
@@ -107,19 +110,20 @@ class Profile:
     system_prompt: Optional[str] = None   # API providers; None = built-in prompt
     sessions: str = 'per_conversation'
     gate: str = 'open'
-    tools: Optional[list] = None          # API providers' Python tools; None = all
+    tools: Optional[list] = None          # gpette's tools (./tools) it may call; None = all (API engines), none (Claude Code)
     max_turns: int = 0
     timeout_secs: int = 0
     privacy: bool = True                  # never reveal paths, usernames, machine or config details
     inherit_user_settings: bool = False   # load the host user's Claude Code settings/CLAUDE.md/memory
     session_owner: str = ''               # per_account: who this message's session belongs to
     transcripts: bool = False             # write conversations/<owner>/ files the bot can read (modules/transcripts.py)
-    admin: bool = False                   # other profiles may wake this one with [ADMIN_TURN]; nothing more
-    admin_profile: str = ''               # the profile this one's [ADMIN_TURN] wakes ('' = none)
+    admin: bool = False                   # other profiles may wake this one with askMain; nothing more
+    admin_profile: str = ''               # the profile this one's askMain wakes ('' = none)
     menu: bool = False                    # /menu, and errors described in full (modules/admin_menu.py)
-    send: bool = False                    # may use [SEND_XMTP_MESSAGE] (modules/send_block.py)
-    a2ui: bool = False                    # may answer with an <a2ui> block (modules/a2ui_block.py)
-    a2ui_catalog: str = ''                # the catalog document its blocks are written for ('' = basic)
+    send: bool = False                    # may use the sending tools (modules/sending.py)
+    no_reply_token: Optional[bool] = None  # [NO_REPLY] sends nothing; None = only where `silent` cannot be given
+    a2ui: bool = False                    # may show surfaces with showSurface (modules/a2ui_block.py)
+    a2ui_catalog: str = ''                # the catalog document its surfaces are written for ('' = basic)
     a2ui_draws: str = ''                  # a JSON file: the components and functions the app draws ('' = all)
     per_inbox: bool = False               # workdir is a parent: one subfolder per person (their inbox id)
     folder_key: str = ''                  # per_inbox: whose subfolder this run uses
@@ -280,6 +284,8 @@ def _from_config(name, raw):
         p.inherit_user_settings = bool(raw['inherit_user_settings'])
     if 'transcripts' in raw:
         p.transcripts = bool(raw['transcripts'])
+    if 'no_reply_token' in raw:
+        p.no_reply_token = bool(raw['no_reply_token'])
     if 'tools' in raw:
         p.tools = _tool_list(raw['tools'])
     if raw.get('max_turns') is not None:
@@ -632,10 +638,10 @@ def profile_for_timer(timer, is_group):
     return profile, None
 
 
-# --- admin turns: who a profile's [ADMIN_TURN] wakes -----------------------------------
+# --- admin turns: who a profile's askMain wakes ----------------------------------------
 
 def admin_target(profile_or_name):
-    """(target profile name, None) for the profile a `[ADMIN_TURN]` from this one
+    """(target profile name, None) for the profile an `askMain` from this one
     wakes, or (None, reason). Asked at every use, not only at boot: the config can
     change under a running gpette, and a bad link must answer, not crash."""
     name = getattr(profile_or_name, 'name', profile_or_name)
@@ -667,7 +673,7 @@ _main_lock = threading.Lock()
 
 
 def admin_link(profile_or_name):
-    """(main profile, inbox id, None) for whom a `[ADMIN_TURN]` from this profile wakes
+    """(main profile, inbox id, None) for whom an `askMain` from this profile wakes
     and for which inbox, or (None, None, reason). Both come from the config
     (`admin_profile` + `admin_inbox`); nothing is guessed."""
     target, why = admin_target(profile_or_name)
@@ -688,7 +694,7 @@ def admin_link(profile_or_name):
 
 def main_conversation(target, inbox, call=None):
     """(conversation id, None) for the DM of main profile `target` with `inbox`: the
-    chat an `[ADMIN_TURN]` wakes it in. Opened (or found) through the daemon of the
+    chat an `askMain` wakes it in. Opened (or found) through the daemon of the
     inbox `target` speaks through, once, then remembered. Or (None, reason)."""
     key = (target, inbox)
     with _main_lock:
@@ -740,9 +746,6 @@ def check_config():
                 raise ValueError(f"[profiles.{name}] public_profile = '{target}': {why}")
         if raw.get('per_inbox') and not str(raw.get('workdir') or '').strip():
             raise ValueError(f"[profiles.{name}] per_inbox = true needs a workdir (the parent of the per-person folders)")
-        if raw.get('send') and (raw.get('provider') or Config.LLM_SERVICE) != 'claude-code':
-            raise ValueError(f"[profiles.{name}] send = true needs provider claude-code "
-                             f"(the result of a send resumes a Claude Code session)")
         if raw.get('admin') and 'menu' not in raw:
             logging.warning(
                 f"[profiles.{name}] has admin = true and no `menu` key. `admin` now means "

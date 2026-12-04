@@ -95,10 +95,10 @@ def create_server(config_class):
                 logging.exception("a2ui: could not write the lesson file")
         elif any(spec):
             logging.error(f"a2ui_catalog '{spec[0]}' / a2ui_draws '{spec[1]}' on a profile did not load "
-                          f"({why}). Until it does, that profile's <a2ui> blocks are cut out.")
+                          f"({why}). Until it does, that profile's surfaces are refused.")
         else:
             logging.error(f"a2ui = true on a profile, but the A2UI agent SDK did not load ({why}). "
-                          f"Install it: pip install a2ui-agent-sdk. Until then <a2ui> blocks are cut out.")
+                          f"Install it: pip install a2ui-agent-sdk. Until then surfaces are refused.")
 
     # Store thread controller and chat controller in app config so routes can access them
     server.config['THREAD_CONTROLLER'] = thread_controller
@@ -384,6 +384,7 @@ def create_server(config_class):
                     standardized_message.get('conversationId'), standardized_message, c['value'])
             if standardized_message.get('contentType') == 'reaction':
                 standardized_message['contentType'] = 'text'
+                standardized_message['isReaction'] = True   # hold_reactions (thread_controller)
         except Exception:
             logging.exception("msg_tags: tagging failed, message passed on untagged")
 
@@ -561,6 +562,13 @@ def sendMessage(data: dict):
     conversation_id = data.get("conversationId")
     if not conversation_id:
         logging.warning("Attempted to send message without conversationId")
+        return
+
+    # A tool's message (the function registry queued it): it leaves, and the outcome
+    # goes back through the queue to the registry, which answers the tool call.
+    if data.get("send"):
+        from .xmtp_http_bridge import send_request
+        thread_controller.add_message(send_request(data))
         return
 
     # Read receipt — empty payload, just the content type signal

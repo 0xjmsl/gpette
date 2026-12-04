@@ -214,6 +214,10 @@ class LMStudioService(BaseLLMService):
 
             print("Sending message to LM Studio...")
             response = requests.post(self.chat_url, json=request_payload, timeout=Config.LLM_REQUEST_TIMEOUT)
+            if not response.ok:             # the server's own words say what it refused
+                logging.error(f"LMStudioService: {response.status_code} {response.text[:600]}")
+                logging.error("LMStudioService: the refused request's messages: "
+                              + json.dumps(request_payload.get('messages'), ensure_ascii=False)[:6000])
             response.raise_for_status()
             response_data = response.json()
             print("Received response from LM Studio.")

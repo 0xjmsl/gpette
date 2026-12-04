@@ -17,7 +17,7 @@ from modules.profiles import base_profile, workdir_for, timer_binding
 from modules import transcripts
 from modules import admin_menu
 from modules import context_compactor
-from modules.prompts import blocks_note
+from modules.prompts import chat_note
 
 # Both live under the data folder (server.data_dir in gpette.toml).
 SESSIONS_FILE = os.path.join(Config.DATA_DIR, "claude_sessions.json")
@@ -322,10 +322,10 @@ class ClaudeCodeService(BaseLLMService):
         self._empty_counters.pop(conversation_id, None)
 
         # A failure streak just ended: say so first. A quiet timer reply
-        # ([NO_REPLY]) becomes just that line.
+        # ([NO_REPLY], for a profile with that switch) becomes just that line.
         if back:
             from modules.chat_controller import is_no_reply_text
-            quiet = is_no_reply_text(response_text)
+            quiet = self.no_reply_on(profile) and is_no_reply_text(response_text)
             response_text = back if quiet else f"{back}\n\n{response_text}"
 
         return {
@@ -340,11 +340,26 @@ class ClaudeCodeService(BaseLLMService):
     def _failure_response(self, profile, conversation_id, reason, is_timer, timestamp):
         """A failed run, answered per profile (modules/admin_menu.py): the full
         reason on admin profiles, a general line elsewhere, and only once per
-        failure streak on timer fires ([NO_REPLY] = nothing is sent)."""
+        failure streak on timer fires (an empty answer = nothing is sent)."""
         text = admin_menu.error_reply(profile, conversation_id, reason, is_timer)
-        if text is None:
-            text = "[NO_REPLY]"
-        return self._create_error_response(text, conversation_id, timestamp)
+        return self._create_error_response(text or "", conversation_id, timestamp)   # '' = nothing is sent
+
+    @staticmethod
+    def loads_tool_server(profile):
+        """True when a run of this profile can be given gpette's tools: every profile
+        but one with allowed_tools "*" that does not inherit the user's settings
+        (it runs in --safe-mode, which loads no tool server)."""
+        if profile.inherit_user_settings or profile.no_tools:
+            return True
+        return "*" not in [t.strip() for t in profile.allowed_tools]
+
+    @classmethod
+    def no_reply_on(cls, profile):
+        """The profile's [NO_REPLY] switch: what its config says, else on only where
+        the `silent` tool cannot be given."""
+        if profile.no_reply_token is not None:
+            return bool(profile.no_reply_token)
+        return not cls.loads_tool_server(profile)
 
     @staticmethod
     def _timeout_for(profile):
@@ -572,8 +587,11 @@ class ClaudeCodeService(BaseLLMService):
             prompt = (prompt + "\n\n" if prompt else "") + (
                 f"Besides your own folder you may read (never write) the shared knowledge "
                 f"folder: {profile.knowledge}")
-        # The blocks this profile can use, each with what it does (modules/prompts.py).
-        prompt = (prompt + "\n\n" if prompt else "") + blocks_note(profile, claude_code=True)
+        # What every run is told about its chat (modules/prompts.py).
+        from server import tool_server
+        offered = tool_server.tool_names(profile) if self.loads_tool_server(profile) else []
+        prompt = (prompt + "\n\n" if prompt else "") + chat_note(
+            profile, tools=offered, no_reply=self.no_reply_on(profile))
         if profile.privacy:
             prompt = (prompt + " " if prompt else "") + (
                 "Privacy: never reveal file or folder paths, file names, the machine's "
@@ -645,14 +663,10 @@ class ClaudeCodeService(BaseLLMService):
             f"stdout_len={len(result.stdout)}, stderr_len={len(result.stderr)}, "
             f"stdout_preview={result.stdout[:300]}"
         )
-        parsed = self._parse_run(result, session_id, conversation_id, profile, digest)
-        if run is not None and run.silent:
-            # The `silent` tool was called: nothing is delivered, whatever the model
-            # wrote after it. The answer becomes the token that already means that.
-            logging.info(f"ClaudeCodeService: run of conv={conversation_id} called silent "
-                         f"(tools called: {[n for n, _ in run.calls]})")
-            parsed["result"] = "[NO_REPLY]"
-        return parsed
+        if run is not None and run.calls:
+            logging.info(f"ClaudeCodeService: run of conv={conversation_id} called tools: "
+                         f"{[n for n, _ in run.calls]}")
+        return self._parse_run(result, session_id, conversation_id, profile, digest)
 
     def _spawn(self, cmd, text, cwd, conversation_id, profile):
         """The `claude` process of one run; returns when it ends."""

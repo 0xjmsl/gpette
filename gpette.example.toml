@@ -18,6 +18,8 @@ stack_secs = 5                       # a chat's turn waits until it has been qui
                                      # waiting messages are answered together (profiles may override)
 group_reply_secs = 0                 # a bot posts in a group at most once per this many seconds
                                      # (0 = no limit; profiles may override). README section Group chats
+hold_reactions = 0                   # 1 = a reaction alone starts no turn: it waits and goes with the
+                                     # chat's next message or timer fire (profiles may override)
 
 [storage]
 backend = "sqlite"                   # built in; other backends are plug-ins
@@ -64,24 +66,25 @@ default = "answer"                   # who this gpette answers when no rule matc
 # accounts = ["0x<account>"]         # needs [sessions] owner_resolver
 # groups = ["<group conversation id>"]   # a group chat, by its id
 
-# a2ui = true on a profile lets it answer with an interface the person's app draws
-# (buttons, forms, lists; README: Interfaces the app draws). Needs: pip install a2ui-agent-sdk
+# a2ui = true on a profile lets it show an interface the person's app draws, with the
+# showSurface tool (buttons, forms, lists; README: Interfaces the app draws).
+# Needs: pip install a2ui-agent-sdk
 # a2ui_catalog = "<path>/catalog.json" beside it makes the profile write for that catalog
 # document instead of A2UI's basic catalog (the app must draw it).
 # a2ui_draws = "<path>/draws.json" says what the app draws when that is not the whole
 # catalog: {"components": ["Card", ...], "functions": [...]}.
 
-[send]                               # [SEND_XMTP_MESSAGE], for profiles with send = true
+[send]                               # the sending tools, for profiles with send = true (README: Writing first)
 per_item = 3                         # sends a turn gets for each timer fire or stacked message
 max_per_turn = 15                    # never more than this in one turn
 
 [money]                              # transaction receipts and requests in a chat (README: Money messages)
-network = 4489                       # chain id used when a block names none
-token = "OX"                         # token symbol used when a block names none
+network = 4489                       # chain id used when a call names none
+token = "OX"                         # token symbol used when a call names none
 decimals = 18                        # that token's decimals
-# token_address = "0x..."            # that token's contract: a REQUEST needs it (or TOKENADDRESS: in the block)
+# token_address = "0x..."            # that token's contract: a payment request needs it
 
-[admin_turn]                         # [ADMIN_TURN], for profiles with admin_profile (README: Asking the main)
+[admin_turn]                         # the askMain tool, for profiles with admin_profile (README: Asking the main)
 per_inbox_per_day = 15               # requests one person's chat may raise per day; 0 = no limit
 per_day = 50                         # requests one main takes per day; 0 = no limit
 copy_words = 6                       # a note sharing this many words in a row with a person's message is a copy; 0 = off
@@ -144,7 +147,7 @@ summary_words = 1000
 # Profiles: give some people or groups their own environment. A message is matched by its
 # group chat id first, then by the sender's inbox id; anything unmatched uses the settings above.
 # Every key is optional; missing keys fall back to the sections above.
-# Keys: members, inbox (one of [inboxes]), stack_secs, group_reply_secs, provider, model, workdir, allowed_tools ([] = no tools), system_prompt or
+# Keys: members, inbox (one of [inboxes]), stack_secs, group_reply_secs, hold_reactions, provider, model, workdir, allowed_tools ([] = no tools), system_prompt or
 # system_prompt_file (appended for Claude Code; the system prompt for API providers),
 # sessions (per_conversation | shared), gate, tools (Python tools for API providers),
 # max_turns, timeout_secs, privacy, inherit_user_settings, admin, on_error (describe | generic), error_reply. A group chat in no profile runs in its own empty folder under
@@ -161,10 +164,15 @@ summary_words = 1000
 # sessions = "shared"
 # gate = "open"
 # menu = true                        # /menu (model, timers, session, status) + errors in full
-# admin = true                       # other profiles may wake this one with [ADMIN_TURN]; grants nothing else
+# admin = true                       # other profiles may wake this one with askMain; grants nothing else
 # admin_turns_per_day = 50           # this main's own daily total (default: [admin_turn] per_day)
-# admin_profile = "me"               # on another profile: the profile its [ADMIN_TURN] wakes
-# send = true                        # may write to other inboxes and registered groups with [SEND_XMTP_MESSAGE] (README: Writing first)
+# admin_profile = "me"               # on another profile: the profile its askMain wakes
+# send = true                        # may send messages by itself: this chat, other inboxes, registered groups (README: Writing first)
+# tools = ["sendMessage", "react", "silent", "setTimer", "listTimers"]
+#                                     # gpette's own tools this profile may call (README: Tools). A Claude Code
+#                                     # profile gets only the ones listed; an API or local profile with no list gets all
+# no_reply_token = true              # an answer that is exactly [NO_REPLY] sends nothing: only for a profile that
+#                                     # cannot be given the silent tool (README: Staying silent)
 # public_profile = "public"          # who answers the people this profile writes to first (README: public profiles)
 #
 # [profiles.public]                  # a public profile: no members, people arrive through the inbox list or nothing_matched
@@ -172,7 +180,8 @@ summary_words = 1000
 # per_inbox = true
 # allowed_tools = ["Read", "Glob", "Grep"]
 # knowledge = "./knowledge"          # a folder every run of this profile may also read
-# admin_profile = "me"               # the profile its [ADMIN_TURN] wakes
+# admin_profile = "me"               # the profile its askMain wakes
+# tools = ["askMain", "silent"]
 # admin_inbox = "<owner inbox id>"  # ...and for which inbox: woken in its DM with this one (a member of "me")
 # admin_turns_per_inbox_per_day = 15 # its own per-person number (default: [admin_turn] per_inbox_per_day)
 #
@@ -180,5 +189,5 @@ summary_words = 1000
 # members = ["<inbox id>", "<group id>"]
 # provider = "lmstudio"
 # system_prompt_file = "./profiles/friends/prompt.txt"
-# tools = ["setTimer", "listTimers"]   # Python tools from ./tools this profile may call
+# tools = ["setTimer", "listTimers", "silent"]   # the tools from ./tools this profile may call (none written = all)
 # error_reply = "Not available right now, back soon."   # what they see if the model fails

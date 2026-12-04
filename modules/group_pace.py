@@ -65,11 +65,13 @@ def mark(conversation_id):
         os.replace(tmp, _path())
 
 
-def note(conversation_id):
-    """The line added to a group turn: may it post now, and how to stay silent."""
+def note(conversation_id, quiet=""):
+    """The line added to a group turn: may it post now, and how to stay silent.
+    `quiet` = how this profile stays silent ("call the silent tool", "answer exactly
+    [NO_REPLY]"), '' when it has no way."""
     if allowed(conversation_id):
-        return ("[Group chat. You may post here this turn. If you have nothing worth adding, "
-                "answer exactly [NO_REPLY] and nothing is sent.]")
+        return ("[Group chat. You may post here this turn."
+                + (f" If you have nothing worth adding, {quiet} and nothing is sent.]" if quiet else "]"))
     until = datetime.datetime.fromtimestamp(next_allowed(conversation_id)).strftime('%H:%M')
     return (f"[Group chat. You may not post here until {until}: whatever you answer this turn is NOT sent. "
-            "You can still act with your tools. Answer [NO_REPLY].]")
+            "You can still act with your tools.]")

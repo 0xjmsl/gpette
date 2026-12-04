@@ -80,6 +80,8 @@ class Config:
     STACK_SECS = 5                            # a chat's turn waits until it has been quiet this long; the
                                               # messages that arrived meanwhile are answered together
     GROUP_REPLY_SECS = 0                      # a bot posts in a group at most once per this many seconds (0 = no limit)
+    HOLD_REACTIONS = 0                        # 1 = a reaction alone does not start a turn: it waits and goes
+                                              # with the chat's next message or timer fire (also per profile)
 
     # --- storage ---------------------------------------------------------------------
     STORAGE_BACKEND = 'sqlite'                 # 'sqlite' (built in) or a plug-in name
@@ -130,17 +132,17 @@ class Config:
     GATE_NEW_PEOPLE_PER_DAY = 10
     GATE_MESSAGES_PER_PERSON_PER_DAY = 0       # 0 = no cap
 
-    # --- [SEND_XMTP_MESSAGE] (modules/send_block.py; a profile needs send = true) -------
+    # --- the sending tools (modules/sending.py; a profile needs send = true) ------------
     SEND_PER_ITEM = 3                          # sends a turn gets for each timer fire or stacked message
     SEND_MAX_PER_TURN = 15                     # and never more than this in one turn
 
     # --- transaction receipts and requests (modules/money_msgs.py) ---------------------
-    MONEY_NETWORK = 4489                       # chain id used when a block names none
-    MONEY_TOKEN = 'OX'                         # token symbol used when a block names none
+    MONEY_NETWORK = 4489                       # chain id used when a call names none
+    MONEY_TOKEN = 'OX'                         # token symbol used when a call names none
     MONEY_DECIMALS = 18                        # that token's decimals
-    MONEY_TOKEN_ADDRESS = ''                   # that token's contract; a REQUEST needs it (or TOKENADDRESS: in the block)
+    MONEY_TOKEN_ADDRESS = ''                   # that token's contract; a payment request needs it
 
-    # --- [ADMIN_TURN] (modules/admin_turn.py; a profile needs admin_profile) ------------
+    # --- the admin turn (modules/admin_turn.py; a profile needs admin_profile) ----------
     ADMIN_TURN_PER_INBOX_PER_DAY = 15          # requests one person's chat may raise per day; 0 = no limit
     ADMIN_TURN_PER_DAY = 50                    # requests one main takes per day; 0 = no limit
     ADMIN_TURN_COPY_WORDS = 6                  # a note sharing this many words in a row with a person's message is a copy; 0 = off
@@ -215,6 +217,7 @@ _MAP = {
     'server.timer_check_secs': ('PROACTIVE_CHECK_INTERVAL', False),
     'server.stack_secs': ('STACK_SECS', False),
     'server.group_reply_secs': ('GROUP_REPLY_SECS', False),
+    'server.hold_reactions': ('HOLD_REACTIONS', False),
     'storage.backend': ('STORAGE_BACKEND', False),
     'storage.path': ('STORAGE_PATH', True),
     'llm.provider': ('LLM_SERVICE', False),

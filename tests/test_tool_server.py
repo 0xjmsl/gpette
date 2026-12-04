@@ -28,10 +28,9 @@ reg = FunctionRegistry()
 # --- the list ---------------------------------------------------------------------
 everything = {d["name"] for d in reg.declarations(with_run=True)}
 check("the list holds the tools in tools/", {"setTimer", "listTimers", "silent"} <= everything)
-check("a tool that needs the run is not offered where there is none",
-      "silent" not in {d["name"] for d in reg.declarations()})
-check("the API format never offers it either",
-      "silent" not in {t["function"]["name"] for t in reg.get_function_declarations_for_tools()})
+check("every engine is offered the same list",
+      {t["function"]["name"] for t in reg.get_function_declarations_for_tools()}
+      == {d["name"] for d in reg.declarations()} == everything)
 timer = next(d for d in reg.declarations() if d["name"] == "setTimer")
 check("a parameter filled in by gpette is never shown",
       not any(k.startswith('_') for k in timer["parameters"]["properties"]))
@@ -41,15 +40,15 @@ check("a profile's list limits what it is offered",
       [d["name"] for d in reg.declarations(profile(["silent", "listTimers"]), with_run=True)]
       == ["listTimers", "silent"])
 
-run = SimpleNamespace(silent=False)
+run = SimpleNamespace()
+silenced = []
+reg.thread_controller = SimpleNamespace(silence=silenced.append)
 check("call: a tool outside the profile's list is refused",
       reg.call("setTimer", {}, profile=profile(["silent"]), run=run) == (False, "Not a Known Function."))
 check("call: a made-up tool is refused", reg.call("nope", {}, run=run)[0] is False)
-check("call: a tool that needs the run is refused without one",
-      reg.call("silent", {}, profile=profile(["silent"]))[0] is False)
-ok, text = reg.call("silent", {"_run": "forged"}, profile=profile(["silent"]), run=run)
-check("call: silent marks the run, and the model cannot pass the run itself",
-      ok and run.silent is True and "Nothing will be sent" in text)
+ok, text = reg.call("silent", {}, conversation_id="conv-0", profile=profile(["silent"]))
+check("call: silent tells the queue which chat stays silent",
+      ok and silenced == ["conv-0"] and "Nothing will be sent" in text)
 ok, text = reg.call("setTimer", {"bogus": 1}, profile=profile(None))
 check("call: a tool's own error comes back as text", ok is False and text.startswith("Error executing"))
 
@@ -89,14 +88,13 @@ check("tools/list shows the run's tools and only those",
       [t["name"] for t in listed] == ["listTimers", "silent"] and all("inputSchema" in t for t in listed))
 out = rpc(r.key, "tools/call", {"name": "setTimer", "arguments": {}}).get_json()["result"]
 check("a tool outside the run's list is refused", out["isError"] and "Not a Known" in out["content"][0]["text"])
-check("the run is not silent yet", r.silent is False)
 out = rpc(r.key, "tools/call", {"name": "silent", "arguments": {}}).get_json()["result"]
-check("silent runs and marks the run", out["isError"] is False and r.silent is True)
+check("silent runs for the run's chat", out["isError"] is False and silenced[-1] == "conv-1")
 check("the calls are kept for the log", r.calls == [("setTimer", False), ("silent", True)])
 check("an unknown method is a JSON-RPC error", "error" in rpc(r.key, "resources/list").get_json())
 
 other = tool_server.open_run("conv-2", profile(["silent"]), reg)
-check("two runs have two keys and their own marks", other.key != r.key and other.silent is False)
+check("two runs have two keys", other.key != r.key)
 tool_server.close_run(r)
 check("a closed run's key stops working", rpc(r.key, "tools/list").status_code == 401)
 check("its config file is removed", not os.path.exists(r.config_path))

@@ -32,6 +32,10 @@ stack_secs = 1.2
 [profiles.chatty]
 members = ["group_chatty"]
 group_reply_secs = 3600
+
+[profiles.holder]
+members = ["holder"]
+hold_reactions = 1
 ''')
 os.environ["GPETTE_CONFIG"] = CONFIG
 
@@ -62,7 +66,9 @@ def handler(message):
     fire = message.get("role") == "Proactive"
     batch = message.get("batch") or ([] if fire else [message])
     seen.append((message["conversationId"],
-                 (["<timer>"] if fire else []) + [m["content"]["value"] for m in batch], time.monotonic()))
+                 (["<timer>"] if fire else [])
+                 + ["<timer>" if m.get("role") == "Proactive" else m["content"]["value"] for m in batch],
+                 time.monotonic()))
     time.sleep(busy["secs"])
 
 
@@ -159,8 +165,8 @@ check("a timer fire with nothing waiting runs alone", got == [["<timer>"]], got)
 got = while_busy(fire("dm_w", skip_session=True), user("dm_w", "hello"))
 check("a skip_session timer never shares its run", got == [["<timer>"], ["hello"]], got)
 got = while_busy(fire("dm_x"), user("dm_x", "one"), fire("dm_x"), user("dm_x", "two"))
-check("one fire per run: a second fire is the next run, with what came after it",
-      got == [["<timer>", "one"], ["<timer>", "two"]], got)
+check("a second fire of the chat rides along: everything waiting for the model is one run",
+      got == [["<timer>", "one", "<timer>", "two"]], got)
 grp = user("grp_y", "hi all")
 grp["kind"] = "group"
 got = while_busy(fire("grp_y"), grp)
@@ -169,19 +175,76 @@ check("a group stacks the same way: its timer fire takes the members' waiting me
 got = while_busy(user("dm_z", "photo.jpg", ctype="attachment"), fire("dm_z"))
 check("a file is still its own turn, the fire after it", got == [["photo.jpg"], ["<timer>"]], got)
 
+# --- a model run on its own thread: the queue keeps moving, the model's messages wait
+tc2 = ThreadController()
+runs, sent = [], []
+
+
+def model(message):
+    batch = message.get("batch") or [message]
+    tc2.model_busy(True)
+
+    def run():
+        runs.append(([m["content"]["value"] for m in batch], time.monotonic()))
+        time.sleep(1.0)
+        tc2.model_busy(False)
+    threading.Thread(target=run, daemon=True).start()
+
+
+tc2.register_handler("ChatController", model)
+tc2.register_handler("SocketIO", lambda m: sent.append((m["content"]["value"], time.monotonic())))
+tc2.start()
+tc2.add_message(user("dm_p", "first"))
+time.sleep(0.7)                          # its run began at ~0.4 s and lasts 1 s
+t0 = time.monotonic()
+tc2.add_message({"role": "assistant", "source": "ChatController", "conversationId": "dm_q",
+                 "content": {"type": "text", "value": "an answer on its way out"}})
+tc2.add_message(user("dm_p", "second"))
+tc2.add_message(user("dm_p", "third"))
+time.sleep(0.4)
+check("a message that is not for the model passes while a model runs",
+      [s[0] for s in sent] == ["an answer on its way out"] and sent[0][1] - t0 < 0.3, sent)
+check("messages for the model wait while it runs", len(runs) == 1, runs)
+end = time.time() + 5
+while len(runs) < 2 and time.time() < end:
+    time.sleep(0.05)
+check("and go to it together when it is free", [r[0] for r in runs] == [["first"], ["second", "third"]], runs)
+
+# a tool call's answer goes to the model before what else waits for that chat
+del runs[:]
+time.sleep(1.2)                          # the second run ends
+tc2.add_message({"role": "assistant", "source": "ChatController", "conversationId": "dm_p",
+                 "content": {"type": "text", "value": ""},
+                 "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "listTimers", "arguments": "{}"}}]})
+tc2.add_message(user("dm_p", "are you done"))
+time.sleep(1.0)                          # well past stack_secs: only the open call holds it
+check("a message waits while its chat's tool call has no answer", runs == [], runs)
+tc2.add_message({"role": "tool", "source": "FunctionRegistry", "conversationId": "dm_p", "tool_call_id": "c1",
+                 "content": {"type": "text", "value": "no timers"}})
+end = time.time() + 5
+while len(runs) < 2 and time.time() < end:
+    time.sleep(0.05)
+check("the tool's answer goes first, the waiting message after it",
+      [r[0] for r in runs] == [["no timers"], ["are you done"]], runs)
+
 # --- the batch reaches the model as one text; a group's lines carry names
 cc = ChatController.__new__(ChatController)
 text = cc._waiting_text([user("d", "are you there"), wake("d", "wake 1")], [user("d", "are you there")])
 check("the fire's text lists what was waiting, in order", "are you there\nwake 1" in text, text)
 check("and says a person is waiting for an answer", "A person wrote" in text, text)
 check("wake-ups alone add no such line", "A person wrote" not in cc._waiting_text([wake("d")], []))
+second = fire("d")
+second["proactive_context"]["timer"].update(description="Water the plants", instructions="Check the soil.")
+text = cc._waiting_text([user("d", "hello"), second], [user("d", "hello")])
+check("a second fire is listed with its own text",
+      "hello\nAnother timer fired: " in text and "Water the plants" in text, text)
 cc._resolve_sender_name = lambda inbox: ({"alice": "Alice"}.get(inbox), "test")
 text = cc._waiting_text([user("g", "hi all", "alice"), wake("g", "wake 1")], [], True)
 check("in a group each waiting line carries its sender",
       "Alice: hi all\nwake 1" in text and "A person wrote" not in text, text)
 alone = []
 cc.thread_controller = tc
-cc.receive_Message_ChatController = lambda m: alone.append(m) or "handled"
+cc._turn = lambda m: alone.append(m) or "handled"
 out = cc._answer_alone([user("dm_r", "a"), user("dm_r", "b")])
 check("messages stacked on a refused timer still get their turn, together",
       out == "handled" and len(alone) == 1 and len(alone[0].get("batch") or []) == 2, alone)
@@ -197,14 +260,25 @@ check("a DM batch is the messages in order", msg["content"]["value"] == "a\nb", 
 
 # --- group pacing and [NO_REPLY]
 cc.thread_controller = tc
-check("[NO_REPLY] in a group sends nothing", cc._group_may_send("group_free", "[NO_REPLY]", "t") is False)
+from types import SimpleNamespace as NS  # noqa: E402
+from modules.chat_controller import is_no_reply_text  # noqa: E402
+ON, OFF = NS(name="on", no_reply_token=True), NS(name="off", no_reply_token=False)
+quiet = lambda text, p: cc._nothing_to_send({"content": {"type": "text", "value": text}}, p, "c", "t")
+check("[NO_REPLY] sends nothing for a profile with the switch on", quiet("[NO_REPLY]", ON) is True)
+check("and is an answer like any other with the switch off", quiet("[NO_REPLY]", OFF) is False)
+check("an empty answer sends nothing, switch or no switch", quiet("", OFF) is True and quiet("  ", ON) is True)
+check("an answer that calls a tool is never dropped",
+      cc._nothing_to_send({"content": {"type": "text", "value": ""}, "tool_calls": [{"id": "c"}]}, ON, "c", "t") is False)
 check("a note then [NO_REPLY] on its own line sends nothing (2026-11-18 leak)",
-      cc._is_no_reply("Nothing to report this turn.\n\n[NO_REPLY]") is True)
-check("the trailing tag with markdown around it still counts",
-      cc._is_no_reply({"type": "text", "value": "done.\n**[NO_REPLY]**"}) is True)
-check("the tag mid-sentence does not silence a real answer",
-      cc._is_no_reply("I answer [NO_REPLY] when there is nothing to say.") is False)
-check("a normal answer is not a no-reply", cc._is_no_reply("hello") is False)
+      quiet("Nothing to report this turn.\n\n[NO_REPLY]", ON) is True)
+check("markdown around the token still counts",
+      is_no_reply_text("done.\n**[NO_REPLY]**") is True)
+check("a sentence that names the token is an answer",
+      quiet("I answer [NO_REPLY] when there is nothing to say.", ON) is False)
+check("a normal answer is not a no-reply", quiet("hello", ON) is False)
+check("the group line names the way this profile stays silent",
+      "call the silent tool and nothing is sent" in group_pace.note("group_free", "call the silent tool")
+      and "nothing worth adding" not in group_pace.note("group_free"))
 check("a group answer goes out with no limit set", cc._group_may_send("group_free", "hello", "t") is True)
 check("and again (group_reply_secs = 0)", cc._group_may_send("group_free", "hello again", "t") is True)
 profiles.remember("group_chatty", "chatty", "group")
@@ -215,6 +289,37 @@ check("the turn text tells it it may not post, and until when",
 check("a free group's turn text says it may post", "You may post here" in group_pace.note("group_free"))
 group_pace._posts = None                 # a restart
 check("the last post time survives a restart", group_pace.allowed("group_chatty") is False)
+
+# --- hold_reactions: a reaction alone waits for the chat's next message
+def reaction(conv, emoji, sender):
+    m = user(conv, f"[reaction {emoji} added to m:abc123 \"hi\"]", sender=sender)
+    m["isReaction"] = True
+    return m
+
+
+profiles.remember("dm_hold", "holder", "dm")
+seen.clear()
+tc.add_message(reaction("dm_hold", "❤", "holder"))
+time.sleep(1.2)                          # well past stack_secs (0.4)
+check("hold_reactions: a reaction alone starts no turn", seen == [], seen)
+tc.add_message(user("dm_hold", "and one more thing", sender="holder"))
+wait_for(1)
+check("it goes with the next message, before it (arrival order)",
+      seen and seen[0][1] == ["[reaction ❤ added to m:abc123 \"hi\"]", "and one more thing"], seen[:1])
+
+seen.clear()
+tc.add_message(reaction("dm_plain", "\U0001fae1", "alice"))   # no profile with hold_reactions
+wait_for(1)
+check("without hold_reactions a reaction is its own turn, as before",
+      seen and seen[0][1] == ["[reaction \U0001fae1 added to m:abc123 \"hi\"]"], seen[:1])
+
+seen.clear()
+tc.add_message(reaction("dm_hold", "\U0001f525", "holder"))
+time.sleep(0.8)
+tc.add_message(fire("dm_hold"))
+wait_for(1)
+check("a timer fire of the chat carries a held reaction",
+      seen and seen[0][1] == ["<timer>", "[reaction \U0001f525 added to m:abc123 \"hi\"]"], seen[:1])
 
 print(f"\n{'ALL OK' if not failures else str(len(failures)) + ' FAILED'}")
 sys.exit(1 if failures else 0)

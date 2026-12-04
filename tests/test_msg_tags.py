@@ -1,5 +1,5 @@
-"""Message tags, reactions and replies (modules/msg_tags.py, send_block TO:/REACTION:,
-modules/reply_block.py). A fake daemon answers /dm and /send. No Claude, no XMTP.
+"""Message tags, reactions and replies (modules/msg_tags.py, sent through
+modules/sending.py). A fake daemon answers /dm and /send. No Claude, no XMTP.
 
     python tests/test_msg_tags.py
 
@@ -86,7 +86,9 @@ send = true
 ''')
 os.environ["GPETTE_CONFIG"] = CONFIG
 
-from modules import msg_tags, profiles, reply_block, send_block  # noqa: E402
+from modules import msg_tags, profiles, sending  # noqa: E402
+from modules.sending import Outgoing  # noqa: E402
+from server.xmtp_http_bridge import daemon_call  # noqa: E402
 
 # --- tags --------------------------------------------------------------------------------
 line = msg_tags.incoming_line(CONV, {"id": MID}, "how's it going?")
@@ -108,48 +110,31 @@ msg_tags.remember(CONV, OTHER, "x")
 check("an ambiguous short tag asks for more", "matches 2" in (msg_tags.resolve(CONV, "m:3fa9c")[1] or ""))
 check("six hex still picks one", msg_tags.resolve(CONV, "m:3fa9c1")[0] == MID)
 
-# --- the send block: reaction and reply ---------------------------------------------------
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nTO: m:3fa9c1,\nREACTION: 🫡}}")
-check("a reaction block", b == [{"kind": "inbox", "target": X, "to": "m:3fa9c1", "reaction": "🫡"}], b)
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nTO: m:3fa9c1,\nMESSAGE: on it}}")
-check("a reply block", b == [{"kind": "inbox", "target": X, "to": "m:3fa9c1", "message": "on it"}], b)
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nREACTION: 🫡}}")
-check("a reaction without TO is an error", "error" in b[0], b)
-b = send_block.parse('[SEND_XMTP_MESSAGE]\n{"inboxId": "%s", "to": "m:3fa9c1", "reaction": "👍"}' % X)
-check("json reaction", b and b[0].get("reaction") == "👍" and b[0].get("to") == "m:3fa9c1", b)
+# --- sending a reaction and a reply ------------------------------------------------------
+p = profiles.Profile(name="main", send=True)
 
-main = profiles.Profile(name="main", send=True) if hasattr(profiles, "Profile") else None
-p = main or profiles.resolve_profile(CONV, "owner", "dm")
-send_block.start_turn("turn1", items=1)
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nTO: m:3fa9c1,\nREACTION: 🫡}}", p, "turn1")
+def send(block, conv="turn1"):
+    """One message through Send's own code; the text a tool call would get back."""
+    conversation, why = sending._send_one(block, p, conv, daemon_call)
+    if why:
+        return f"Message NOT sent to {sending.what_of(block)}: {why}."
+    sending._use(conv)
+    return f"{sending.label_of(block)} sent to {sending.what_of(block)}."
+
+sending.start_turn("turn1", items=1)
+out = send(Outgoing(kind="inbox", target=X, to="m:3fa9c1", reaction="\U0001fae1"))
 s = D.sends()[-1]
 check("reaction sent with the full id", s.get("contentType") == "reaction" and s.get("reference") == MID
-      and s.get("content") == "🫡", s)
+      and s.get("content") == "\U0001fae1", s)
 check("result says Reaction sent", "Reaction sent" in out, out)
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nTO: m:3fa9c1,\nMESSAGE: on it}}", p, "turn1")
+out = send(Outgoing(kind="inbox", target=X, to="m:3fa9c1", message="on it"))
 s = D.sends()[-1]
 check("reply sent", s.get("contentType") == "reply" and s.get("reference") == MID and s.get("content") == "on it", s)
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nTO: m:ffffff,\nREACTION: 🫡}}", p, "turn1")
+out = send(Outgoing(kind="inbox", target=X, to="m:ffffff", reaction="\U0001fae1"))
 check("an unknown tag is not sent", "NOT sent" in out and "not a message in this chat" in out, out)
 before = len(D.sends())
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nMESSAGE: plain}}", p, "turn1")
+out = send(Outgoing(kind="inbox", target=X, message="plain"))
 check("a plain message still works", len(D.sends()) == before + 1 and "contentType" not in D.sends()[-1], D.sends()[-1])
-
-# --- [REPLY] ------------------------------------------------------------------------------
-check("no block, no reply", not reply_block.has_block("I could use [REPLY] here."))
-r = reply_block.parse("[REPLY]\n{TO: m:3fa9c1,\nMESSAGE: yes, done}")
-check("the reply block", r == {"to": "m:3fa9c1", "message": "yes, done"}, r)
-r = reply_block.parse("[REPLY]\n{MESSAGE: lost tag}")
-check("no TO keeps the text to deliver", r.get("error") and r.get("message") == "lost tag", r)
-
-from modules.chat_controller import ChatController  # noqa: E402
-fr = {"content": "[REPLY]\n{TO: m:3fa9c1,\nMESSAGE: yes, done}"}
-ChatController._apply_reply_block(None, fr, CONV)
-check("final answer becomes a reply", fr.get("contentType") == "reply" and fr.get("reference") == MID
-      and fr["content"]["value"] == "yes, done", fr)
-fr = {"content": "[REPLY]\n{TO: m:000000,\nMESSAGE: still said}"}
-ChatController._apply_reply_block(None, fr, CONV)
-check("a bad tag delivers plain text", "contentType" not in fr and fr["content"]["value"] == "still said", fr)
 
 print(f"\n{len(failures)} failed" if failures else "\nall passed")
 sys.exit(1 if failures else 0)

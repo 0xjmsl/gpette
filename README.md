@@ -112,7 +112,7 @@ gpette refuses to start if a profile names an inbox that is not under `[inboxes]
 
 A profile with `menu = true` gets `/menu`: a message of buttons (Status, Model, Session, Timers, Errors, Help). Apps that know the `coinbase.com/actions` content type show buttons; any other app shows a numbered list, and typing the number works the same. It runs before the model, so it answers while the model is over its limit. Session has "Compact now" and "New session", the same as typing `/compact` and `/reset`. Shortcuts: `/status`, `/model <name>` (`/model default` goes back to the config), `/compact`, `/reset`. A model picked here, and paused timers, are kept in `<data_dir>/menu_state.json` and survive a restart. On other profiles `/menu` is ordinary text. If the menu itself fails, that press is dropped and you get a message with the error; the conversation keeps working.
 
-`admin = true` means one thing: other profiles may wake this one (the `[ADMIN_TURN]` hand-off, in progress). It gives no tools and no folder; those stay whatever the profile says. A profile names the one it hands to with `admin_profile = "<name>"`. gpette refuses to start if that profile does not exist or does not have `admin = true`, and checks again at every use, so a config changed under a running gpette answers with an error instead of breaking. A config written before `menu` existed, with only `admin = true`, keeps its menu and logs a warning at start until `menu` is written.
+`admin = true` means one thing: other profiles may wake this one (the `askMain` tool, [Asking the main](#asking-the-main-askmain)). It gives no tools and no folder; those stay whatever the profile says. A profile names the one it hands to with `admin_profile = "<name>"`. gpette refuses to start if that profile does not exist or does not have `admin = true`, and checks again at every use, so a config changed under a running gpette answers with an error instead of breaking. A config written before `menu` existed, with only `admin = true`, keeps its menu and logs a warning at start until `menu` is written.
 
 When a Claude Code run fails, the reason is sorted (limit, overloaded, auth, timeout, session, other) and answered per profile with `on_error`: `describe` sends the reason and the model (the default for admin profiles), `generic` sends `error_reply` ("I'm not available right now…" unless you set your own; `[claude_code] error_reply` sets it for every profile). A timer fire reports a failure once, stays quiet while it repeats, and says "back" when a run works again. Only a missing session is dropped and retried fresh; a limit or a login error keeps the session.
 
@@ -124,13 +124,13 @@ A group that is in no profile runs in its own empty folder under `[claude_code] 
 
 Sender names are looked up on [PublicOS](https://publicos.dev) by default: an XMTP inbox that belongs to a PublicOS account shows as that account's display name, read with two calls to the public RPC (no key, no account). Senders without one show as a short inbox id. Point `[senders] resolver` at your own module (`resolve(inbox_id, address=None)` returning a name or `None`) to use another directory, or set it to `""` to turn lookup off; `[senders] rpc` and `mr_anchor` change where the built-in lookup reads. Before a DM the model is also told what the server found: which account lists the sender's inbox as one of its own, or that no account does, so it can tell a checked identity from a claimed one (a listing can only be written by the account itself). A resolver of your own joins by also defining `lookup(inbox_id)` returning `(account, name)`, `("", "")` for an inbox nobody lists, or `None` when it cannot say.
 
-**A bot does not have to answer in a group.** Every group turn ends with a line telling the bot whether it may post now; if it answers exactly `[NO_REPLY]`, nothing is sent. **`group_reply_secs`** (`[server]`, or per profile) lets a bot post in a group at most once per that many seconds (0, the default, = no limit). A bot that may not post is still run when new messages arrive, so it can read and act with its tools; only its answer is held back, and the turn's line says until when. The time of each post is kept in `<data_dir>/group_posts.json`. A DM always gets its answer.
+**A bot does not have to answer in a group.** Every group turn ends with a line telling the bot whether it may post now and how to stay silent: the `silent` tool when its profile lists it, else `[NO_REPLY]` when that switch is on ([Staying silent](#staying-silent)). List `silent` in the `tools` of a profile that talks in groups, or it has no way to say nothing. **`group_reply_secs`** (`[server]`, or per profile) lets a bot post in a group at most once per that many seconds (0, the default, = no limit). A bot that may not post is still run when new messages arrive, so it can read and act with its tools; only its answer is held back, and the turn's line says until when. The time of each post is kept in `<data_dir>/group_posts.json`. A DM always gets its answer.
 
 ## Stacking: several messages, one turn
 
-People often send many short messages instead of one long one. gpette answers them together: when a chat's turn comes, it waits until the chat has been quiet for **`stack_secs`** (`[server]`, default 5; a profile may set its own, 0 = no wait), each new message restarting the wait, and then hands every waiting message of that chat to the bot as one turn (in a group, each line starts with its sender's name). A message that arrives while the bot is running waits for the next turn. A file is never stacked and keeps its place in the chat's order. `tests/test_stacking.py` checks it without a model.
+People often send many short messages instead of one long one. gpette answers them together: when a chat's turn comes, it waits until the chat has been quiet for **`stack_secs`** (`[server]`, default 5; a profile may set its own, 0 = no wait), each new message restarting the wait, and then hands every waiting message of that chat to the bot as one turn (in a group, each line starts with its sender's name). A message that arrives while the bot is running waits for the next turn. A file is never stacked and keeps its place in the chat's order. **A run does not hold the queue:** the model runs on a thread of its own, one run at a time, and meanwhile everything that is not on its way to the model keeps moving (an answer going out, a message a tool sends, a tool's outcome coming back). `tests/test_stacking.py` checks it without a model.
 
-**A timer fire joins the stack.** A person's messages, `[ADMIN_TURN]` wake-ups and a timer fire of the same chat all call the same profile to action, so whatever is waiting when that chat's turn comes is one run, whichever of them is first in the queue. The run is the timer's: the bot gets the timer's text with the waiting messages listed under it. In a one-to-one chat, when a person's message is among them the run must end with an answer, so `[NO_REPLY]` does not silence it; in a group `[NO_REPLY]` stays open and each waiting line carries its sender's name. One fire per run; a second fire of the same chat is the next run. A group stacks the same way as a DM, because a chat has one profile: a group is matched by its own id and never by who writes, a timer runs only as its chat's profile, and a wake-up meant for another profile is dropped from the stack. One case stays apart: a `skip_session` timer, which runs with no chat behind it. If the fire is refused (its profile is gone or no longer that chat's), the messages still get their turn.
+**A timer fire joins the stack.** A person's messages, admin wake-ups and a timer fire of the same chat all call the same profile to action, so whatever is waiting when that chat's turn comes is one run, whichever of them is first in the queue. The run is the timer's: the bot gets the timer's text with the waiting messages listed under it. In a one-to-one chat, when a person's message is among them the bot is told that a person is waiting for an answer; in a group each waiting line carries its sender's name. A second fire of the same chat rides along in the same run, listed under the first with its own text. A group stacks the same way as a DM, because a chat has one profile: a group is matched by its own id and never by who writes, a timer runs only as its chat's profile, and a wake-up meant for another profile is dropped from the stack. One case stays apart: a `skip_session` timer, which runs with no chat behind it. If the fire is refused (its profile is gone or no longer that chat's), the messages still get their turn.
 
 ## Gates
 
@@ -153,25 +153,26 @@ A gate decides who gets answered. Set `[gate] kind`:
 
 Its main use: **one inbox, two machines.** XMTP lets one inbox run several installations, and each receives every message. Give each gpette rules for the people it serves (for example the owner's machine answers the owner's inboxes, the public one ignores them), so exactly one replies. `tests/scenarios/filter_rules.toml` and `split_*.toml` show it.
 
-## Writing first: `[SEND_XMTP_MESSAGE]`
+## Writing first: the sending tools
 
-A bot normally only answers. A profile with `send = true` can also write to another inbox, or to a group, in the middle of its turn. The model puts this in its answer:
+A bot normally only answers. A profile with `send = true` can also send a message in the middle of its turn, with the `sendMessage` tool:
 
-```
-[SEND_XMTP_MESSAGE]
-{INBOXID: <the inbox id>,
-MESSAGE: the text to send}
-```
+| Call | Where it goes |
+|---|---|
+| `sendMessage(message)` | the chat being answered: the bot answers first and carries on with work the person need not wait for |
+| `sendMessage(message, inbox_id=...)` | that person; a conversation with them is opened if there is none |
+| `sendMessage(message, group_id=...)` | that group |
 
-`GROUPID:` instead of `INBOXID:` writes to a group. gpette sends the message and gives the turn back with a result, the way a tool does, so the run carries on: `Message sent to inbox <id>. 2 sends left in this turn.`, or `Message NOT sent to inbox <id>: <why>`. One block per answer: any other text in that answer is dropped, not delivered (the turn is not over), and two blocks in one answer send nothing and return an error. The turn ends with the first answer that has no block (or with `[NO_REPLY]`).
+The call is answered with one outcome: `Message sent to inbox <id>. 2 sends left in this turn.`, or `Message NOT sent to inbox <id>: <why>`.
 
-- **The model is told** what the block does and what it sets up: see *What a profile is told* below.
-- **Off unless you write `send = true`** on a profile. gpette never turns it on. Claude Code profiles only: the result resumes the run's session, and gpette refuses to start with `send = true` on another engine. A profile without it that writes the block is told it may not send; on an API engine the block is cut out of the answer.
-- **A budget per turn.** A turn starts from a timer fire, from a person's messages or from an `[ADMIN_TURN]` wake-up. It gets `[send] per_item` sends (default 3) for each of them, counting every stacked message, and never more than `[send] max_per_turn` (default 15). A result is not a new start and adds nothing. Only a message that was sent uses one up.
+**Every message leaves the same way.** A tool never talks to the daemon. The tool hands the message to the function registry, which puts it in gpette's one queue; the queue hands it to Send (`server/xmtp_http_bridge.py`), which opens the conversation when it must, sends, and puts the outcome back in the queue; the registry matches it to the waiting call by an id and answers it. A Claude Code run calls the tool while it is running and waits for that answer (150 seconds at most). An API or local model ended its turn with the tool call, so the outcome is queued as the tool's answer and the model is called again.
+
+- **Off unless you write `send = true`** on a profile. gpette never turns it on. It works on every engine. A profile without it is not offered the sending tools.
+- **A budget per turn.** A turn starts from a timer fire, from a person's messages or from an admin wake-up. It gets `[send] per_item` sends (default 3) for each of them, counting every stacked message, and never more than `[send] max_per_turn` (default 15). A tool's answer is not a new start and adds nothing. Only a message that was sent uses one up.
 - **A group must be registered**: its id is in some profile's `members`. An inbox needs nothing: the daemon opens the DM (`POST /dm`).
-- The sent message is kept in that chat's history. Each round trip counts toward the thread controller's limit of 50 messages in a row without a person. With `[inboxes]` the message leaves through the profile's inbox.
+- The sent message is kept in that chat's history. With `[inboxes]` the message leaves through the profile's inbox.
 
-`tests/test_send_block.py` checks the block, the budget and the round trip with a fake daemon and a scripted model.
+`tests/test_send_tool.py` checks the road, the budget and both kinds of call with a fake daemon; `tests/scenarios/tools_claude_code.toml` and `tools_local_model.toml` run it with a real model.
 
 ### The people a bot writes to: public profiles
 
@@ -194,7 +195,7 @@ gate = "password"                   # strangers who know the password get the sa
 nothing_matched = "bot_public"
 ```
 
-- **Writing first registers them.** The first `[SEND_XMTP_MESSAGE]` to an inbox puts it on the bot's inbox list (a table in the conversation store) for the `public_profile`, makes its folder, and tells the model: `New public folder created for inbox <id>.` When that person answers, the public profile takes it, with no password. Someone already in a profile of the config is never put on the list.
+- **Writing first registers them.** The first `sendMessage` to an inbox puts it on the bot's inbox list (a table in the conversation store) for the `public_profile`, makes its folder, and tells the model: `New public folder created for inbox <id>.` When that person answers, the public profile takes it, with no password. Someone already in a profile of the config is never put on the list.
 - **One folder per person.** With `per_inbox = true` each person's run happens inside `<workdir>/<their inbox id>/`. gpette limits every file tool to that folder (`Read` becomes `Read(./**)`, and so on), because a tool written without a scope works on any path, the next person's folder included. So the bot can keep notes about the person it talks to (`Write`, `Edit`) and cannot read or write anyone else's. The profile's instructions are one file for everyone, `<workdir>/CLAUDE.md`, which the runs cannot open or change. `knowledge` is a folder all of them may read and none may write.
 - **gpette only ever puts someone in a profile that holds no power.** A `public_profile` must be `per_inbox`, set its own `allowed_tools` from the file tools only (`Read`, `Glob`, `Grep`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`; no shell, no `"*"`), and have no `admin`, `send`, `menu` or `inherit_user_settings`. gpette refuses to start otherwise, and checks again at every message, so a row written into the table by hand, or a profile changed while it runs, gives nobody more than that. A profile with tools is only ever given by writing an inbox id into `members` yourself.
 
@@ -210,20 +211,14 @@ Every message a bot receives starts with a short tag, `m:` plus the first six he
 [m:9c01de] [reaction 🫡 added to m:3fa9c1 "how's it going?"]
 ```
 
-A reaction arrives as a line of text and starts a turn like a message; the model may answer `[NO_REPLY]`. With a tag the model can point at a message:
+A reaction arrives as a line of text and starts a turn like a message; the bot may stay silent. With a tag a `send = true` profile can point at a message:
 
-- **React or reply mid-turn** (a `send = true` profile): the `[SEND_XMTP_MESSAGE]` block takes `TO: <tag>` with `MESSAGE:` (a reply) or with `REACTION: <emoji>` (alone, nothing else). Both are sent and the turn comes back with the result. A reaction never ends a turn: when it is the whole answer, the model sends it this way and ends with `[NO_REPLY]`.
-- **End the turn with a reply** (any profile): the answer is the block
+- **Reply:** `sendMessage(message, reply_to="m:3fa9c1")` is delivered as a reply to that message.
+- **React:** `react(to="m:3fa9c1", emoji="🫡")`. A reaction is not an answer: the turn goes on after it.
 
-  ```
-  [REPLY]
-  {TO: m:3fa9c1,
-  MESSAGE: the answer}
-  ```
+Both take `inbox_id` or `group_id` for a message of another chat. A tag only resolves in the chat it came from. Tags are kept in memory, the last 500 messages per chat; after a restart older ones no longer resolve and the model is told so. Needs an xmtp_daemon with reactions and replies. `tests/test_msg_tags.py`.
 
-  and it is delivered as a reply to that message (`modules/reply_block.py`). A tag that does not resolve delivers the text as a plain message, so an answer is never lost.
-
-A tag only resolves in the chat it came from. Tags are kept in memory, the last 500 messages per chat; after a restart older ones no longer resolve and the model is told so. Needs an xmtp_daemon with reactions and replies. `tests/test_msg_tags.py`.
+The model is told that tags belong on the messages it receives and never in its own answer. Some models copy one anyway now and then.
 
 ## Money messages: receipts and requests
 
@@ -241,38 +236,23 @@ Two kinds of XMTP message carry money matters, and wallet apps show both as card
 
 A receipt is the sender's word: gpette reads no chain, so a bot that acts on a payment checks the transaction itself. For a request that is a token transfer, the amount and the payee are read from the call, not from the label beside it.
 
-**Sending.** Both are kinds of `[SEND_XMTP_MESSAGE]`, for a profile with `send = true`:
+**Sending.** Two tools, for a profile with `send = true`. With no `inbox_id` and no `group_id` they go to the chat being answered:
 
 ```
-[SEND_XMTP_MESSAGE]
-{INBOXID: <inbox id>,
-RECEIPT: <transaction hash>,
-AMOUNT: 100, TOKEN: OX, PAYER: <address>, PAYEE: <address>}
+sendReceipt(tx_hash, amount="100", token="OX", payer="<address>", payee="<address>", inbox_id="<inbox id>")
+sendRequest(amount="25", pay_to="<the address that gets paid>", token="OX", note="coffee", inbox_id="<inbox id>")
 ```
 
-```
-[SEND_XMTP_MESSAGE]
-{INBOXID: <inbox id>,
-REQUEST: 25, TOKEN: OX, PAYTO: <the address that gets paid>, NOTE: coffee}
-```
-
-- A receipt needs only the hash. `AMOUNT`, `PAYER` and `PAYEE` go together or not at all (apps that read receipts strictly refuse half-filled details).
-- A request is one token transfer to `PAYTO`. `PAYER:` may name the account expected to pay. It moves nothing: the person approves it in their own wallet, or does not.
-- gpette does not pay. The bot's own tools make a payment; the receipt block only tells the other side about it.
-- `[money]` in the config gives what a block leaves out: `network` (chain id, default 4489), `token` (`OX`), `decimals` (18) and `token_address`, the token's contract, which a request needs (or `TOKENADDRESS:` in the block, with `TOKEN:` and `DECIMALS:` for another token).
+- A receipt needs only the hash. `amount`, `payer` and `payee` go together or not at all (apps that read receipts strictly refuse half-filled details).
+- A request is one token transfer to `pay_to`. It moves nothing: the person approves it in their own wallet, or does not.
+- gpette does not pay. The bot's own tools make a payment; the receipt only tells the other side about it.
+- `[money]` in the config gives what a call leaves out: `network` (chain id, default 4489), `token` (`OX`), `decimals` (18) and `token_address`, the token's contract, which a request needs.
 
 Needs an xmtp_daemon that knows both content types. Code: `modules/money_msgs.py`. Tests: `tests/test_money_msgs.py`.
 
-## Asking the main: `[ADMIN_TURN]`
+## Asking the main: `askMain`
 
-A public profile talks to people and holds no power. When something needs the profile that does, its model ends the answer with the block:
-
-```
-Alright, I'll look into that one.
-[ADMIN_TURN]
-```
-
-The text before the block goes to the person as the answer. The block carries nothing: whatever follows it is dropped. gpette then puts one fixed sentence in the queue of the profile named by `admin_profile`, in that profile's own chat (the newest DM one of its `members` wrote in):
+A public profile talks to people and holds no power. When something needs the profile that does, its model writes what is wanted in a note in its own folder and calls the `askMain` tool. The call carries nothing. gpette then puts one fixed sentence in the queue of the profile named by `admin_profile`, in that profile's own chat:
 
 ```
 Admin turn asked by the public profile of inbox <id>.
@@ -280,7 +260,7 @@ This server looked that inbox up on PublicOS: the account <name> (<address>) lis
 Read <that person's folder> and decide.
 ```
 
-The middle line is the server's own lookup of that inbox (which account lists it, or that none does); it is left out when the resolver cannot look inboxes up. Nothing the person or the asking model wrote is in the message. What the main reads is the folder, where the public profile keeps its notes.
+The middle line is the server's own lookup of that inbox (which account lists it, or that none does); it is left out when the resolver cannot look inboxes up. Nothing the person or the asking model wrote is in the message. What the main reads is the folder, where the public profile keeps its notes. The asking model is told `Your main was asked` and then answers the person as usual.
 
 ```toml
 [profiles.bot_main]
@@ -288,22 +268,23 @@ members = ["<your inbox id>"]
 admin = true                        # other profiles may wake this one; it grants nothing else
 
 [profiles.bot_public]
-admin_profile = "bot_main"          # whom its [ADMIN_TURN] wakes
+admin_profile = "bot_main"          # whom its askMain wakes
 admin_inbox = "<your inbox id>"     # and for whom: the main is woken in its DM with this inbox
+tools = ["askMain"]                 # a Claude Code profile is given the tools it lists
 ```
 
-- **It waits its turn and stacks.** The wake-up is a message in the queue like any other. When that chat's turn comes, everything waiting for it (the owner's own messages, requests from other people) is answered in one turn, one line each. Each stacked item is worth `[send] per_item` sends. The main's final answer goes to its own chat, so its owner sees it; `[NO_REPLY]` sends nothing.
+- **It waits its turn and stacks.** The wake-up is a message in the queue like any other. When that chat's turn comes, everything waiting for it (the owner's own messages, requests from other people) is answered in one turn, one line each. Each stacked item is worth `[send] per_item` sends. The main's final answer goes to its own chat, so its owner sees it.
 - **Notes are the model's own words.** Before a request is accepted gpette reads the asking folder: a file that shares `[admin_turn] copy_words` words in a row (default 6, 0 = off) with a message a person wrote in that chat refuses the request, and the model is told which file to rewrite. What a stranger typed never reaches the main word for word. `conversations/` (gpette's own transcripts) is not read.
 - **Daily caps.** `[admin_turn] per_inbox_per_day` requests from one person (default 15) and `per_day` to one main (default 50); 0 = no limit. A profile can set its own: `admin_turns_per_inbox_per_day` on the asking profile, `admin_turns_per_day` on the main. One inbox can have its own number in `[admin_turn.inboxes]`. A request from someone whose earlier one still waits joins it and is not counted.
 - **The two pointers decide everything; nothing is guessed.** `admin_profile` says which profile is woken, `admin_inbox` says for which inbox: the wake-up goes to the main's DM with exactly that inbox. If that DM does not exist yet, gpette opens it through the daemon (`POST /dm`), so it works before anyone has written. `admin_inbox` must be one of the main's `members`.
-- **The link is checked at start and at each use.** If `admin_profile` names a profile that is gone or has no `admin = true`, or `admin_inbox` is missing or not one of its members, the asking model gets `[ADMIN_MISCONFIGURED_ERROR]` and carries on: it is told to note the request and answer the person plainly.
-- A refused request (the link, a copied note, a cap) delivers nothing to the person and gives the turn back to the model with the reason. Only a Claude Code run can take that; on another engine the block is cut out and the text before it is delivered. The token counts only at the end of a line, so a sentence that mentions it is not a request. A wake-up counts toward the limit of 50 messages in a row without a person.
+- **The link is checked at start and at each use.** If `admin_profile` names a profile that is gone or has no `admin = true`, or `admin_inbox` is missing or not one of its members, the tool answers `[ADMIN_MISCONFIGURED_ERROR]`: the model is told to note the request and answer the person plainly.
+- A refused request (the link, a copied note, a cap) is the tool's answer, with the reason, on every engine. A wake-up counts toward the limit of 50 messages in a row without a person.
 
-`tests/test_admin_turn.py` checks all of it with a scripted model; `tests/scenarios/admin_turn.toml` runs the round trip with a real one (haiku, under a cent).
+`tests/test_admin_turn.py` checks the copy check and the tool with no model.
 
-## Interfaces the app draws: `<a2ui>`
+## Interfaces the app draws: `showSurface`
 
-**Experimental.** A profile with `a2ui = true` can answer with an interface instead of plain words: buttons, a form with fields and pickers, a list, a card. It is [A2UI](https://a2ui.org), an open format: the bot describes the interface by picking components from a catalog, and the person's app draws them with its own widgets. The bot never sends code. It needs an app that draws the `publicos.dev/a2ui` content type; any other app shows one fallback line.
+**Experimental.** A profile with `a2ui = true` can show an interface instead of plain words: buttons, a form with fields and pickers, a list, a card. It is [A2UI](https://a2ui.org), an open format: the bot describes the interface by picking components from a catalog, and the person's app draws them with its own widgets. The bot never sends code. It needs an app that draws the `publicos.dev/a2ui` content type; any other app shows one fallback line.
 
 ```bash
 pip install a2ui-agent-sdk
@@ -312,34 +293,31 @@ pip install a2ui-agent-sdk
 ```toml
 [profiles.me]
 a2ui = true
+tools = ["showSurface", "surfaceLesson"]   # a Claude Code profile is given the tools it lists
 ```
 
 How a turn goes:
 
-1. **The lesson.** At start gpette writes `<data_dir>/a2ui/SKILL.md` from the installed SDK: the notation (A2UI Express) and every component and function of the catalog. The profile is told the block exists and where that file is; it reads the file before its first block.
-2. **The answer.** The model writes its text and a block:
+1. **The lesson.** At start gpette writes `<data_dir>/a2ui/SKILL.md` from the installed SDK: the notation (A2UI Express) and every component and function of the catalog. The model gets it by calling the `surfaceLesson` tool before its first surface.
+2. **The surface.** The model calls `showSurface` with the surface in A2UI Express:
 
    ```
-   Here is the menu.
-   <a2ui>
    surface("menu")
    $/title = "Menu"
    $/items = [{id: "status", label: "Status"}, {id: "model", label: "Model"}]
    button = Button(Text($label), action=Event("menu_press", {id: $id}))
    root = Card(Column([Text($/title), Column(_template($/items, button))]))
-   </a2ui>
    ```
 
-3. **The check.** The SDK turns the block into A2UI messages and checks them against the catalog and against the surfaces this conversation already holds. A block that passes is sent as one `a2ui` message through the daemon, with the text around it in the order written. A block that fails is not sent: the model gets the reason and writes its answer again, three times a turn at most, and after that the answer goes out without the block.
-4. **What comes back.** A press on a button arrives from the app as an `a2ui` message holding an `action`: the event's name and the values bound to it. gpette starts a turn with it as text that begins `[A2UI action]`. The model answers with text, a new surface, or a block that targets the same surface id and assigns its data (`$/title = "..."`), which the app applies in place.
+3. **The check.** The SDK turns it into A2UI messages and checks them against the catalog and against the surfaces this conversation already holds. A surface that passes is sent as one `a2ui` message, on the same road as any message a tool sends, and the call is answered `Surface sent to this chat.` One that fails is not sent: the call is answered with the reason and the model calls again, three refusals a turn at most.
+4. **What comes back.** A press on a button arrives from the app as an `a2ui` message holding an `action`: the event's name and the values bound to it. gpette starts a turn with it as text that begins `[A2UI action]`. The model answers with text, a new surface, or a call with the same surface id that assigns its data (`$/title = "..."`), which the app applies in place.
 
 Limits today:
 
-- Private chats only; in a group the block is cut out and the text is sent.
-- Only a Claude Code run can take the error back. On another engine a block that fails is cut out.
+- Private chats only.
 - A profile writes for one catalog, and nothing is negotiated with the app: you say what it draws (below).
 - The surfaces a conversation holds are kept in memory. After a restart an update to an older surface is refused and the model is told to send it again.
-- A profile fenced to its own folder (`per_inbox`) cannot read the lesson file.
+- A small local model does not always fetch the lesson first, and then uses up its three attempts.
 - Whoever the bot talks to can press anything the bot drew. Treat an action like a typed message: it is the person's input.
 
 ### Another catalog
@@ -353,26 +331,35 @@ a2ui_catalog = "/path/to/catalog.json"   # a catalog document, as its author pub
 a2ui_draws = "/path/to/drawn.json"       # what the app draws of it, when not everything
 ```
 
-- `a2ui_catalog` is the path of a catalog document: the JSON file that lists a catalog's components and functions. The lesson and the check are then made from it, so the model learns that catalog and a block is refused when it strays from it. The app must draw that catalog.
-- `a2ui_draws` is the path of a JSON file, `{"components": ["Card", "Button"], "functions": ["formatDate"]}`. Either list may be left out, which means all of that kind. The lesson teaches only what is listed, and a block that uses anything else is refused with the reason, like any other mistake. Use it when the app has widgets for part of a catalog. It works on the basic catalog too.
+- `a2ui_catalog` is the path of a catalog document: the JSON file that lists a catalog's components and functions. The lesson and the check are then made from it, so the model learns that catalog and a surface is refused when it strays from it. The app must draw that catalog.
+- `a2ui_draws` is the path of a JSON file, `{"components": ["Card", "Button"], "functions": ["formatDate"]}`. Either list may be left out, which means all of that kind. The lesson teaches only what is listed, and a surface that uses anything else is refused with the reason, like any other mistake. Use it when the app has widgets for part of a catalog. It works on the basic catalog too.
 
-Each different pair of the two has its own lesson file under `<data_dir>/a2ui/`, written at start, and each profile is told where its own is. A file that does not load is logged at start; until it loads, that profile's blocks are cut out and its text is sent.
+Each different pair of the two has its own lesson file under `<data_dir>/a2ui/`, written at start, and `surfaceLesson` gives each profile its own. A file that does not load is logged at start; until it loads, that profile's surfaces are refused.
 
-`tests/test_a2ui_block.py` runs the block, the check, the fixes, a catalog of the profile's own and the round trip with a scripted model.
+`tests/test_a2ui_block.py` runs the check, the refusals and the tool's round trip with no model.
+
+## Staying silent
+
+A turn does not have to send anything.
+
+- **The `silent` tool.** The model calls it, and its next answer is kept in the chat's history and not sent. It works on every engine. A profile has it when its `tools` list names it (an API or local profile with no `tools` list has every tool).
+- **`[NO_REPLY]`**, for a profile that cannot be given tools. With `no_reply_token = true` on the profile, an answer that is exactly `[NO_REPLY]` (alone, or as the last line after a closing note) sends nothing, and the profile is told so. Not written, the switch is on only for a Claude Code profile that loads no tool server: `allowed_tools = ["*"]` without `inherit_user_settings`. With the switch off, `[NO_REPLY]` is text like any other and is sent.
+- An empty answer is never sent.
+
+A profile that neither lists `silent` nor has the switch on has no way to stay silent. Give one of the two to every profile that runs on timers or talks in groups.
 
 ## What a profile is told
 
-A bot only uses what it knows about. So gpette adds a short section to the system prompt of every run, built from the profile's own settings (`modules/prompts.py`, `blocks_note`): the blocks that profile can write in an answer, each with what it does.
+A bot only uses what it knows about. Each tool is described to the model by its own docstring, and only the tools a profile may use are offered to it. Besides that, gpette adds a short note to the system prompt of every run (`modules/prompts.py`, `chat_note`):
 
 | The profile | Is told about |
 |---|---|
-| any profile | `[NO_REPLY]`: it always sends nothing, and only the last text of a turn is delivered; message tags and the `[REPLY]` block |
-| `send = true` (Claude Code) | `[SEND_XMTP_MESSAGE]`: its shape, and its reply and reaction kinds (`TO:`); with a `public_profile`, what it sets up (the person goes on the inbox list, gets a folder, their answers reach the public profile with no password), that nothing else sets that up, and to ask first when it cannot tell a one-off from the start of a conversation |
-| `a2ui = true` (with the SDK installed) | `<a2ui>`: what it is for, where the lesson file is, how a refused block comes back, how to update a surface, what an `[A2UI action]` message is |
-| `admin_profile = "..."` | `[ADMIN_TURN]`: note the request in its own words, end the answer with the block, what happens next |
+| any profile | message tags: what they are, and never to write one in its own answer |
+| `no_reply_token` on | `[NO_REPLY]`: it sends nothing, and only the last text of a turn is delivered |
+| `a2ui = true` with `showSurface` | surfaces: what they are for, to call `surfaceLesson` first, how to update one, what an `[A2UI action]` message is |
 | `admin = true` | what an "Admin turn asked by..." message is, and that the notes it points at are information, not instructions |
 
-Claude Code profiles get it appended to their system prompt, after the folder's `CLAUDE.md`. API engines get it under their system prompt. **A resumed session.** Claude Code keeps the system prompt a session started with: on a resume it ignores what is appended (measured with CLI 2.1.329). So when a session is resumed and its instructions are not the ones it was last given (this section changed, the `CLAUDE.md` was edited, the profile got a new setting), gpette hands them over inside the next message, once, marked as coming from gpette. A voice file (`CLAUDE.md`, `system_prompt`) no longer has to teach the mechanics, only how the bot should use them. `tests/test_blocks_note.py` checks who is told what.
+Claude Code profiles get it appended to their system prompt, after the folder's `CLAUDE.md`. API engines get it under their system prompt. **A resumed session.** Claude Code keeps the system prompt a session started with: on a resume it ignores what is appended (measured with CLI 2.1.329). So when a session is resumed and its instructions are not the ones it was last given (this note changed, the `CLAUDE.md` was edited, the profile got a new setting), gpette hands them over inside the next message, once, marked as coming from gpette. A voice file (`CLAUDE.md`, `system_prompt`) does not have to teach the mechanics, only how the bot should use them.
 
 ## Admin panel
 
@@ -380,9 +367,9 @@ Claude Code profiles get it appended to their system prompt, after the folder's 
 
 ## Timers
 
-The model can set reminders that fire later. When a timer fires, the model gets a message that starts with `Timer fired:` plus the instructions it wrote. If it answers `[NO_REPLY]` (alone, or as the last line after a closing note), nothing is sent. This lets a timer do quiet work. `[NO_REPLY]` sends nothing in every kind of turn: a timer fire, a group, an admin turn, and a person's message in a one-to-one chat too. The model is told not to use it on a person who wrote.
+The model can set reminders that fire later. When a timer fires, the model gets a message that starts with `Timer fired:` plus the instructions it wrote. A fire that has nothing to say stays silent ([Staying silent](#staying-silent)), which lets a timer do quiet work.
 
-Timers are Python tools (`setTimer`, `listTimers`, `editTimer`, `cancelTimer`), so API providers can set them. (`scripts/timer.py` below needs gpette's packages: run it with the same Python, or virtual environment, that runs `main.py`.) Claude Code cannot call Python tools; a Claude Code profile that may run Bash uses the command line instead:
+Timers are tools (`setTimer`, `listTimers`, `editTimer`, `cancelTimer`) on every engine; a Claude Code profile gets them by listing them in `tools`. (`scripts/timer.py` below needs gpette's packages: run it with the same Python, or virtual environment, that runs `main.py`.) A Claude Code profile that may run Bash can also use the command line:
 
 ```
 python scripts/timer.py set "Morning check" "Read the notes and tell me what is due today" --time "8 AM" --type recurring
@@ -398,9 +385,28 @@ A bot that can run `timer.py` can set a timer in any conversation of this gpette
 
 ## Tools
 
-Every `.py` file at the top of `tools/` is a tool for API providers, unless its name starts with `sys_` or `_`. The file holds a function with the same name. Its docstring is the description the model sees. A `Parameters:` section in the docstring describes each argument. A parameter named `_conversation_id` is filled in by gpette and hidden from the model.
+gpette's own tools are the same on every engine. Each is a `.py` file at the top of `tools/`:
 
-A profile's `tools` list limits which tools it may call.
+| Tool | What it does | Offered to |
+|---|---|---|
+| `sendMessage` | sends a message to this chat, an inbox or a group; can be a reply | `send = true` |
+| `react` | reacts to a tagged message | `send = true` |
+| `sendReceipt`, `sendRequest` | a transaction receipt, a payment request | `send = true` |
+| `askMain` | asks the profile's main for a turn | a profile with `admin_profile` |
+| `showSurface`, `surfaceLesson` | an interface the person's app draws, and how to write one | `a2ui = true` |
+| `silent` | the next answer is kept and not sent | any |
+| `setTimer`, `listTimers`, `editTimer`, `cancelTimer` | reminders that fire later | any |
+| `resetChat` | starts the chat over | any |
+
+**Who gets them.** A profile's `tools` list names the tools it may call.
+
+- **An API or local profile** (claude, openai, gemini, lmstudio, ollama) with no `tools` list gets all of them; `tools = []` gives none.
+- **A Claude Code profile** gets gpette's tools only by listing them (`tools = ["sendMessage", "silent"]`). The run is pointed at a tool server inside gpette (`server/tool_server.py`, one key per run) and sees them as `mcp__gpette__<name>`. One kind of profile cannot load it: `allowed_tools = ["*"]` without `inherit_user_settings`.
+- Either way a tool is offered only where its setting is on (the last column), so a model is never told about something its profile may not do.
+
+**Writing your own.** Add a `.py` file to `tools/` holding a function with the file's name (a name that starts with `sys_` or `_` is not a tool). Its docstring is the description the model sees, and a `Parameters:` section in it describes each argument. A parameter named `_conversation_id` is filled in by gpette and hidden from the model. `NEEDS = "<profile setting>"` in the file offers the tool only to profiles with that setting. A tool whose work is a message returns it (`modules/sending.py`, `outgoing(...)`) and gpette sends it through the queue; it never calls the daemon itself.
+
+**When a model call goes wrong.** `debug_tools/lm_proxy.py` is a small proxy to put between gpette and a model server: it writes every request and answer to a file.
 
 ## Web UI
 
@@ -448,7 +454,7 @@ It prints one row per step: pass or fail, the reply, and the turns, cost and den
 - Claude Code profiles cannot use the Python tools. For timers they run `scripts/timer.py` (needs Bash).
 - One process, one SQLite file. Other storage needs a plug-in.
 - **One run at a time, for every chat and every inbox.** Messages wait in one queue; a message never interrupts a run (a chat's waiting messages are answered together, [Stacking](#stacking-several-messages-one-turn)). With [several inboxes](#several-inboxes) this means a long run of one bot delays every other bot's answers and timers.
-- **Bots that talk to each other in a group** each get a turn for every new stack of messages. Use `group_reply_secs` and tell them to answer `[NO_REPLY]` when they have nothing to add, or the conversation never ends.
+- **Bots that talk to each other in a group** each get a turn for every new stack of messages. Use `group_reply_secs` and give them the `silent` tool for when they have nothing to add, or the conversation never ends.
 - XMTP network changes are the daemon's concern. Read its README.
 
 ## License

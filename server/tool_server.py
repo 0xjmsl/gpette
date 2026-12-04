@@ -36,15 +36,13 @@ _runs = {}                              # key -> Run
 
 
 class Run:
-    """One model run that may call tools: who it is for, what it may call, and the
-    marks its tools leave for gpette to act on when the run ends."""
+    """One model run that may call tools: who it is for and what it may call."""
 
     def __init__(self, conversation_id, profile, tools):
         self.key = secrets.token_urlsafe(32)
         self.conversation_id = conversation_id
         self.profile = profile
         self.tools = list(tools)        # the names offered, in order
-        self.silent = False             # the `silent` tool was called: deliver nothing
         self.calls = []                 # (tool name, ok) of every call, for the log
         self.config_path = ''
 

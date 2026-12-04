@@ -17,7 +17,7 @@ import requests
 from flask import jsonify, request
 
 from config import Config
-from modules import inboxes
+from modules import inboxes, sending
 
 _LOCAL = {"127.0.0.1", "::1", "localhost"}
 
@@ -78,7 +78,7 @@ def register_routes(server, on_incoming, on_group_members):
 
 def daemon_call(url, path, body, timeout=60):
     """One POST to a daemon, for callers that must know WHY it failed (the
-    [SEND_XMTP_MESSAGE] block tells the model). Returns (json, None), or
+    sending tools tell the model). Returns (json, None), or
     (None, reason). No retry: the caller decides."""
     try:
         r = requests.post(f"{str(url).rstrip('/')}{path}", json=body, timeout=timeout)
@@ -90,6 +90,33 @@ def daemon_call(url, path, body, timeout=60):
         except ValueError:
             return {}, None
     return None, f"the daemon answered {r.status_code} {r.text[:160].strip()}".strip()
+
+
+def send_request(message, call=None):
+    """A tool's message, queued by the function registry (`send` = {id, block, profile}).
+    Opens the conversation when it must, sends, and returns the outcome as a message
+    for the queue, addressed to the function registry: sent, or not sent and why."""
+    request_ = message.get('send') or {}
+    block = request_.get('block') or {}
+    try:
+        conversation, why = sending._send_one(block, request_.get('profile'),
+                                                 message.get('conversationId'), call or daemon_call)
+    except Exception as e:
+        logging.exception("xmtp_http_bridge: a tool's message failed")
+        conversation, why = None, f"{type(e).__name__}: {e}"
+    if why:
+        logging.warning(f"xmtp_http_bridge: a tool's message to {sending.what_of(block)} NOT sent: {why}")
+    else:
+        logging.info(f"xmtp_http_bridge: a tool's message sent to {sending.what_of(block)}")
+    return {
+        "role": "system",
+        "source": "SocketIO",
+        "target": "FunctionRegistry",
+        "conversationId": message.get('conversationId'),
+        "timestamp": int(time.time() * 1000),
+        "content": {"type": "text", "value": "sent" if not why else f"not sent: {why}"},
+        "sent": {"id": request_.get('id'), "ok": not why, "conversation": conversation, "why": why},
+    }
 
 
 def send_via_daemon(message, attempts=3):

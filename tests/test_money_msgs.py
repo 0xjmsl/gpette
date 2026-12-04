@@ -1,4 +1,4 @@
-"""Transaction receipts and requests (modules/money_msgs.py, send_block RECEIPT:/REQUEST:).
+"""Transaction receipts and requests (modules/money_msgs.py, a receipt and a request through modules/sending.py).
 A fake daemon answers /dm and /send. No Claude, no XMTP, no chain.
 
     python tests/test_money_msgs.py
@@ -92,7 +92,9 @@ send = true
 os.environ["GPETTE_CONFIG"] = CONFIG
 
 from config import Config  # noqa: E402
-from modules import money_msgs, profiles, send_block  # noqa: E402
+from modules import money_msgs, profiles, sending  # noqa: E402
+from modules.sending import Outgoing  # noqa: E402
+from server.xmtp_http_bridge import daemon_call  # noqa: E402
 
 # --- amounts ------------------------------------------------------------------------------
 check("2.5 at 18 decimals", money_msgs.to_raw("2.5", 18) == 2500000000000000000)
@@ -158,38 +160,36 @@ check("the block may name the contract", money_msgs.request_body(
     {"amount": "1", "payto": PAYEE, "tokenaddress": TOKEN, "token": "USDC", "decimals": "6"})[0] is not None)
 Config.MONEY_TOKEN_ADDRESS = TOKEN
 
-# --- the send block -----------------------------------------------------------------------
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nRECEIPT: {TX},\nAMOUNT: 100, TOKEN: OX, PAYER: {PAYER}, PAYEE: {PAYEE}}}")
-check("a receipt block", b == [{"kind": "inbox", "target": X, "receipt": {
-    "hash": TX, "amount": "100", "token": "OX", "payer": PAYER, "payee": PAYEE}}], b)
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nREQUEST: 25,\nTOKEN: OX,\nPAYTO: {PAYEE},\nNOTE: coffee, two cups}}")
-check("a request block, one key per line, a note with a comma", b == [{"kind": "inbox", "target": X, "request": {
-    "amount": "25", "token": "OX", "payto": PAYEE, "note": "coffee, two cups"}}], b)
-b = send_block.parse('[SEND_XMTP_MESSAGE]\n{"inboxId": "%s", "receipt": "%s"}' % (X, TX))
-check("json receipt", b == [{"kind": "inbox", "target": X, "receipt": {"hash": TX}}], b)
-b = send_block.parse(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nMESSAGE: the receipt: 0xabc, REQUEST: none}}")
-check("a plain message that mentions the words stays a message", b and "message" in b[0] and "receipt" not in b[0], b)
-
+# --- sending them ------------------------------------------------------------------------
 p = profiles.Profile(name="main", send=True)
-send_block.start_turn("turn1", items=2)
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nRECEIPT: {TX},\nAMOUNT: 100, PAYER: {PAYER}, PAYEE: {PAYEE}}}", p, "turn1")
+
+def send(block, conv="turn1"):
+    """One message through Send's own code; the text a tool call would get back."""
+    conversation, why = sending._send_one(block, p, conv, daemon_call)
+    if why:
+        return f"Message NOT sent to {sending.what_of(block)}: {why}."
+    sending._use(conv)
+    return f"{sending.label_of(block)} sent to {sending.what_of(block)}."
+
+sending.start_turn("turn1", items=2)
+out = send(Outgoing(kind="inbox", target=X, receipt={"hash": TX, "amount": "100", "payer": PAYER, "payee": PAYEE}))
 s = D.sends()[-1]
 check("the receipt left as a transactionReference", s.get("contentType") == "transactionReference"
       and s["transactionReference"]["reference"] == TX and s["conversationId"] == CONV, s)
 check("the result names it", "Transaction receipt sent" in out, out)
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nREQUEST: 25, PAYTO: {PAYEE}}}", p, "turn1")
+out = send(Outgoing(kind="inbox", target=X, request={"amount": "25", "payto": PAYEE}))
 s = D.sends()[-1]
 check("the request left as walletSendCalls", s.get("contentType") == "walletSendCalls"
       and s["walletSendCalls"]["calls"][0]["data"] == data, s)
 check("the result names it too", "Transaction request sent" in out, out)
 before = len(D.sends())
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nRECEIPT: not-a-hash}}", p, "turn1")
+out = send(Outgoing(kind="inbox", target=X, receipt={"hash": "not-a-hash"}))
 check("a bad receipt is not sent and says why", len(D.sends()) == before and "NOT sent" in out
       and "transaction hash" in out, out)
-left_before = send_block.left("turn1")
-out = send_block.run(f"[SEND_XMTP_MESSAGE]\n{{INBOXID: {X},\nMESSAGE: plain}}", p, "turn1")
+left_before = sending.left("turn1")
+out = send(Outgoing(kind="inbox", target=X, message="plain"))
 check("a plain message still works", len(D.sends()) == before + 1 and "contentType" not in D.sends()[-1]
-      and send_block.left("turn1") == left_before - 1, D.sends()[-1])
+      and sending.left("turn1") == left_before - 1, D.sends()[-1])
 
 print(f"\n{len(failures)} failed" if failures else "\nall passed")
 sys.exit(1 if failures else 0)

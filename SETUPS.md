@@ -63,7 +63,7 @@ that report to you one chat each); use 3 when they are separate products.
 - The same person can talk to every bot; each conversation stays with the inbox it was
   started on, and the reply always leaves through that inbox.
 - They can share a group: each has its own copy of it inside gpette and answers as itself.
-  Give them `group_reply_secs` and tell them about `[NO_REPLY]` (README § Group chats), or
+  Give them `group_reply_secs` and the `silent` tool (README § Staying silent), or
   bots answering bots never stop.
 
 Tested: `tests/test_inboxes.py` (offline, three fake daemons). Live: ten agents on one gpette,
@@ -73,8 +73,8 @@ each reporting to its owner from its own inbox.
 
 Profiles can use different providers on one bot: Claude Code for you, a local LM Studio model
 for a group of friends, an API model for everyone else. Set `provider` (and `model`) per
-profile; API providers get the profile's `system_prompt` and only the Python tools listed in
-`tools`.
+profile; API providers get the profile's `system_prompt`. On every engine a profile calls only the
+gpette tools its `tools` list names (README § Tools).
 
 ## 6. A team that takes turns
 
@@ -132,7 +132,7 @@ python scripts/timer.py set "alice's turn" "Your turn. Read notes.md, see what c
   a session, so this is also what makes a changed `CLAUDE.md` take effect on the next turn.
   `notes.md` carries what must survive.
 - The report is the bot's last message; it lands in your chat with that bot. A turn that
-  answers exactly `[NO_REPLY]` sends nothing (README § Timers).
+  stays silent sends nothing (README § Staying silent).
 - gpette runs one turn at a time, for every bot. Keep the slot longer than a turn takes
   (`[claude_code] timeout_secs`, `max_turns`).
 

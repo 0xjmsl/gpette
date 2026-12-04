@@ -332,7 +332,7 @@ class SQLiteConversationDB:
         return rows[0] if rows else None
 
     # ------------------------------------------------------------------ admin turns
-    # One row per [ADMIN_TURN] that woke a main (modules/admin_turn.py): the daily caps
+    # One row per askMain that woke a main (modules/admin_turn.py): the daily caps
     # are counted here. `asked_by` is the person's inbox id (or the conversation id).
 
     def add_admin_turn(self, main_profile, from_profile, asked_by, conversation_id):

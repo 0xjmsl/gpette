@@ -33,7 +33,9 @@ Notes for AI agents that set up, run or extend gpette. Read README.md first for 
 | A tool is missing | The file name and the function name differ, the name starts with `sys_` or `_`, or the profile's `tools` list leaves it out. |
 | A profile is not used | Its `members` must hold the exact inbox id or group conversation id (case and `0x` do not matter). Group id wins over sender. |
 | A group gets no tools | Expected: groups outside a profile run tool-less. Add the group id to a profile. |
-| A timer fired but nothing was sent | The model answered `[NO_REPLY]`. That is by design. |
+| A timer fired but nothing was sent | The model stayed silent (the `silent` tool, or `[NO_REPLY]` on a profile with `no_reply_token`). That is by design. |
+| `[NO_REPLY]` shows up in a chat as text | That profile has no `no_reply_token` and no `silent` tool. Give it one of the two (README § Staying silent). |
+| A Claude Code bot does not use gpette's tools | Its profile does not list them in `tools`, or it is an `allowed_tools = ["*"]` profile without `inherit_user_settings`, which loads no tool server. |
 | A reply leaves through the wrong inbox, or a message at one inbox gets another bot | `[inboxes]`: each profile's `inbox` must name its daemon; the log line at start shows every inbox's id (`NOT ANSWERING` = that daemon is down). Which chat belongs to which inbox: `<data_dir>/conversation_inboxes.json`. A daemon older than the `inboxId` field cannot say which inbox received a message: update it. |
 | A timer never fires, the log says `timer_refused` | The timer has no profile, its profile left the config, or its inbox is no longer a member of it. `python scripts/timer.py list --all` shows it; `timer.py bind` repairs it. |
 | Where did a message go? | `http://127.0.0.1:<port>/admin` (this machine only): each conversation's filter rule, profile, gate decision and session; the "who would handle this?" box predicts it without sending. Raw: `<data_dir>/routes.jsonl`. |
@@ -68,5 +70,5 @@ Your module must be importable: install it, or run gpette with it on `PYTHONPATH
 - One session per conversation by default. `sessions.routing = "shared"` puts every DM into one session.
 - Claude Code runs with `--permission-mode dontAsk` and only the tools in `allowed_tools`.
 - Claude Code lets Read, Glob and Grep see the whole working folder without a rule. So when one of them is allowed only with a scope, like `Read(./images/**)`, gpette also denies it on every other top-level entry of the folder. Images a user sends are saved to `<workdir>/images`.
-- Python tools work with API providers only, not with Claude Code. Timers for a Claude Code bot: `python scripts/timer.py` (set, list, edit, cancel, bind, conversations; a timer keeps the profile and inbox of the turn that set it), with Bash allowed on that profile. Put the commands in the profile's `CLAUDE.md` so the bot knows them.
+- gpette's own tools (`tools/`) work on every engine. A Claude Code profile gets the ones its `tools` list names, through gpette's tool server. From a shell, timers also have a command line: `python scripts/timer.py` (set, list, edit, cancel, bind, conversations; a timer keeps the profile and inbox of the turn that set it), with Bash allowed on that profile. Put the commands in the profile's `CLAUDE.md` so the bot knows them.
 - Images up to about 1 MB are passed to the model. Larger ones are compressed or replaced by a note.

@@ -1,17 +1,11 @@
-"""`[ADMIN_TURN]`: a profile asks its main for a turn.
+"""The admin turn: a profile asks its main for a turn (the `askMain` tool).
 
 A public profile talks to people and holds no power. When something needs the
 profile that does (its `admin_profile`, a profile with `admin = true`), the model
-ends its answer with the block:
-
-    Alright, I'll look into that one.
-    [ADMIN_TURN]
-
-The text before the block goes to the person as the answer. The block itself
-carries nothing: whatever follows it is dropped. What the main reads is the
-asking profile's folder, where the model keeps its notes. gpette then puts ONE
-fixed sentence in the main's queue, in the main's own chat (the newest DM one of
-its `members` wrote in):
+notes what is wanted in its own folder and calls `askMain`. The call carries
+nothing. What the main reads is the asking profile's folder, where the model
+keeps its notes. gpette then puts ONE fixed sentence in the main's queue, in the
+main's own chat:
 
     Admin turn asked by the public profile of inbox <id>.
     This server looked that inbox up on <directory>: the account <name> (<address>) lists it ...
@@ -20,19 +14,13 @@ its `members` wrote in):
 The middle line is there when the sender resolver can look an inbox up
 (modules/sender_names.py `checked_line`): it says which account lists the inbox,
 or that none does. It is the server's own finding. Nothing the person or the
-asking model wrote is in the message. It waits in the queue
-like any message and is stacked with whatever else waits for that chat (the
-owner's messages, other requests) into one turn. Each stacked item is worth
-`[send] per_item` sends. The main's final answer goes to its own chat;
-`[NO_REPLY]` sends nothing.
+asking model wrote is in the message. It waits in the queue like any message and
+is stacked with whatever else waits for that chat (the owner's messages, other
+requests) into one turn. Each stacked item is worth `[send] per_item` sends. The
+main's final answer goes to its own chat.
 
-The token counts only when it ends a line, so a sentence that mentions it is
-not a request.
-
-Before anything is sent, four things are checked. A failed check delivers
-nothing to the person and hands the turn back to the asking model with the
-reason (a Claude Code run resumes with it; on another engine the block is cut
-out and the rest of the answer is delivered):
+Before the main is woken, four things are checked. A failed check is the tool's
+answer, with the reason, and the asking model carries on:
 
 - the link: `admin_profile` names a profile that exists and has `admin = true`,
   and `admin_inbox` names the one inbox (one of its members) it is woken FOR. The
@@ -56,12 +44,9 @@ import time
 
 from config import Config
 
-TOKEN = "[ADMIN_TURN]"
 SOURCE = "AdminTurn"                    # the wake-up message in the main's queue
-RESULT_SOURCE = "AdminTurnResult"       # a refusal handed back to the asking model
 ERROR = "[ADMIN_MISCONFIGURED_ERROR]"
 
-_TOKEN_RE = re.compile(r"""[`*"']*\[\s*ADMIN[_ ]TURN\s*\][`*"' .]*$""", re.IGNORECASE | re.MULTILINE)
 _WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _SKIP_DIRS = ("conversations",)         # modules/transcripts.py FOLDER: gpette's own copy of the chat
 _MAX_FILE = 1_000_000
@@ -74,18 +59,6 @@ daemon_call = None                      # (url, path, body) -> (json, None) | (N
 
 
 # --- reading the block ---------------------------------------------------------------
-
-def has_block(text):
-    return isinstance(text, str) and bool(_TOKEN_RE.search(text))
-
-
-def before(text):
-    """The answer for the person: what stands before the block."""
-    m = _TOKEN_RE.search(text) if isinstance(text, str) else None
-    return text[:m.start()].strip() if m else text
-
-
-# --- the never-copy check ------------------------------------------------------------
 
 def _words(text):
     return _WORD_RE.findall(str(text or "").lower())
@@ -181,23 +154,22 @@ def _refusal(text):
 
 
 def _misconfigured(asker, why):
-    logging.error(f"admin_turn: [ADMIN_TURN] of profile '{asker}' not delivered: {why}")
+    logging.error(f"admin_turn: the request of profile '{asker}' was not delivered: {why}")
     return _refusal(
         f"{ERROR}\n"
-        "Your [ADMIN_TURN] could not be delivered: this profile's admin link is not set up. "
-        "Nothing was sent to the person. Note the request in your folder, in your own words, so it "
-        "is found later. Then answer the person plainly, without the block and without mentioning "
+        "Your main could not be asked: this profile's admin link is not set up. "
+        "Note the request in your folder, in your own words, so it "
+        "is found later. Then answer the person plainly, without mentioning "
         "an admin: you have noted their request, cannot resolve it right now, and will get back to "
         "them as soon as you can.")
 
 
 def ask(profile, conversation_id, db):
-    """`profile` ended an answer in `conversation_id` with [ADMIN_TURN].
+    """`profile` asks its main for a turn from `conversation_id`.
 
     Returns {"wake": message or None, "error": text or None}. `error` = the
-    request was refused: the text is for the asking model and nothing may be
-    delivered to the person. Otherwise the answer's text is delivered, and
-    `wake` (when not None) goes into the thread controller's queue."""
+    request was refused: the text is for the asking model. Otherwise `wake`
+    (when not None) goes into the thread controller's queue."""
     from modules import profiles
     asker = getattr(profile, "name", "?")
     target, admin_inbox, why = profiles.admin_link(profile)
@@ -214,10 +186,9 @@ def ask(profile, conversation_id, db):
         logging.warning(f"admin_turn: profile '{asker}', {str(person)[:12]}...: notes repeat the person's words "
                         f"({hit[0]}); not delivered")
         return _refusal(
-            "[ADMIN_TURN result]\n"
-            f"Not delivered: {hit[0]} in your folder repeats words the person wrote (\"{hit[1]} ...\"). "
-            "Notes are always your own words, never a copy of a message. Nothing was sent to the person. "
-            "Rewrite that note, then answer again with [ADMIN_TURN].")
+            f"Not asked: {hit[0]} in your folder repeats words the person wrote (\"{hit[1]} ...\"). "
+            "Notes are always your own words, never a copy of a message. "
+            "Rewrite that note, then call askMain again.")
 
     key = person or conversation_id
     with _lock:
@@ -236,10 +207,9 @@ def ask(profile, conversation_id, db):
         logging.warning(f"admin_turn: daily limit reached for '{target}' "
                         f"({from_person}/{per_inbox} from {str(key)[:12]}..., {in_all}/{per_day} in all)")
         return _refusal(
-            "[ADMIN_TURN result]\n"
-            "Not delivered: today's limit of requests is reached. Nothing was sent to the person. "
-            "Your notes stay in your folder and will be read later. Answer the person plainly, without "
-            "the block and without mentioning an admin: you have noted their request and will get back "
+            "Not asked: today's limit of requests is reached. "
+            "Your notes stay in your folder and will be read later. Answer the person plainly, "
+            "without mentioning an admin: you have noted their request and will get back "
             "to them as soon as you can.")
     db.add_admin_turn(target, asker, key, conversation_id)
     with _lock:
@@ -274,15 +244,3 @@ def done(message):
     if is_wake(message):
         with _lock:
             _pending.discard((message.get("conversationId"), message.get("adminKey")))
-
-
-def result_message(conversation_id, text, kind=None):
-    """The queue message that hands a refused request back to the asking model."""
-    return {
-        "role": "tool",
-        "source": RESULT_SOURCE,
-        "conversationId": conversation_id,
-        "kind": kind,
-        "timestamp": int(time.time() * 1000),
-        "content": {"type": "text", "value": text},
-    }

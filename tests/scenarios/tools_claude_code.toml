@@ -1,0 +1,71 @@
+# gpette's own tools on Claude Code: the run calls them through the tool server while it
+# is running. A tool call, a message sent mid-turn, a message to another inbox, a silent
+# turn, and a surface (needs pip install a2ui-agent-sdk).
+#   python tests/harness.py tests/scenarios/tools_claude_code.toml
+[harness]
+quiet_secs = 12          # a message sent mid-turn is followed by the answer
+step_timeout = 240
+no_reply_wait = 20
+
+[config.llm]
+provider = "claude-code"
+
+[config.claude_code]
+model = "haiku"
+max_turns = 10
+timeout_secs = 180
+workdir = "./vault"
+allowed_tools = ["Read"]
+
+[config.server]
+stack_secs = 0
+
+[config.gate]
+kind = "open"
+
+[config.profiles.main]
+members = ["inboxowner"]
+gate = "open"
+workdir = "./vault"
+allowed_tools = ["Read"]
+send = true
+a2ui = true
+tools = ["sendMessage", "react", "listTimers", "setTimer", "silent", "showSurface", "surfaceLesson"]
+
+[files]
+"vault/CLAUDE.md" = "You are a test bot. Be brief. Do exactly what the message asks."
+
+[[steps]]
+name = "a tool call and its answer"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Call the listTimers tool and tell me what it returned."
+expect = [{contains = "timer"}, {no_denied = true}]
+
+[[steps]]
+name = "a message mid-turn, then the answer"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the sendMessage tool to send me the text PART-ONE (no inbox_id, no group_id). When the tool answers, reply with the text PART-TWO."
+expect = [{contains = ["PART-ONE", "PART-TWO"]}, {no_denied = true}]
+
+[[steps]]
+name = "a message to another inbox"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the sendMessage tool with inbox_id aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and the message HELLO-THERE. Then tell me exactly what the tool answered."
+expect = [{contains = "sent"}, {no_denied = true}]
+
+[[steps]]
+name = "a silent turn"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Call the silent tool now. After it answers, write only the word DONE."
+expect = [{no_reply = true}]
+
+[[steps]]
+name = "a surface"
+conversation = "c_owner"
+sender = "inboxowner"
+text = "Use the showSurface tool to show me a card with the text HELLO-CARD and one button labelled OK. When the tool answers, write only: the tool said, followed by its answer."
+expect = [{contains = "Surface sent"}]
