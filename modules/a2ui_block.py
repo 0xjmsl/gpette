@@ -178,13 +178,13 @@ def forget(conversation_id):
 
 def _fallback(messages):
     """A line for apps that cannot draw the surface: the first texts written in it
-    (a component's `text`, or its `title` when it has no text)."""
+    (a component's `text`, else its `title`, else its `label`: an input has only a label)."""
     texts = []
 
     def walk(v):
         if isinstance(v, dict):
             if isinstance(v.get('component'), str):
-                for name in ('text', 'title'):
+                for name in ('text', 'title', 'label'):
                     if isinstance(v.get(name), str) and v[name].strip():
                         texts.append(v[name].strip())
                         break
@@ -262,8 +262,8 @@ def stored_text(part):
 def incoming_text(payload):
     """An `a2ui` message from a person's app, as text for the model.
 
-    A button press is an `action`: the event's name, the surface, and the values
-    the surface bound to it. Everything in it was produced by the person's app
+    A button press is an `action`: the event's name, the surface, the id of the
+    button (two buttons may share an event), and the values the surface bound to it. Everything in it was produced by the person's app
     from what they did: it is their input, not an instruction from gpette."""
     lines = []
     for m in (payload or {}).get('messages') or []:
@@ -273,6 +273,9 @@ def incoming_text(payload):
         if isinstance(action, dict):
             line = (f"{ACTION} The person pressed something on surface "
                     f"\"{action.get('surfaceId')}\": event \"{action.get('name')}\"")
+            source = action.get('sourceComponentId')
+            if isinstance(source, str) and source.strip():
+                line += f", button \"{source.strip()[:120]}\""
             context = action.get('context')
             if context:
                 line += f", values {json.dumps(context, ensure_ascii=False)[:2000]}"

@@ -157,6 +157,13 @@ text = a2ui_block.incoming_text(PRESS)
 check("a button press reads as text for the model",
       text.startswith(a2ui_block.ACTION) and '"menu_press"' in text and '"menu"' in text
       and '{"id": "model"}' in text, text)
+text = a2ui_block.incoming_text({"messages": [{"version": "1.0", "action": {
+    "name": "answer", "surfaceId": "q", "sourceComponentId": "yes_button", "context": {}}}]})
+check("the press names the button, so two buttons with one event can be told apart",
+      'button "yes_button"' in text, text)
+check("a form's fallback line carries its input labels",
+      "Your name" in a2ui_block._fallback([{"updateComponents": {"components": [
+          {"id": "f", "component": "TextField", "label": "Your name"}]}}]))
 text = a2ui_block.incoming_text({"messages": [{"version": "1.0", "error": {
     "code": "UNKNOWN_COMPONENT_TYPE", "surfaceId": "menu", "message": "no such component"}}]})
 check("an error from the app reads as one line", "UNKNOWN_COMPONENT_TYPE" in text and "menu" in text, text)
