@@ -2,6 +2,12 @@
 
 Newest first. gpette has no version numbers yet: entries are dated, and `main` is what runs.
 
+## 2026-12-24
+
+### Changed
+
+- **Most `members` lists and the `[plugins.*]` tables are live.** Save `gpette.toml` and the next message uses them, with no restart. A profile where joining gives power (`admin`, or an open gate with tools) still waits for a restart, in both directions. A file with a mistake changes nothing. README, Gotchas; `tests/test_live_lists.py`.
+
 ## 2026-12-04
 
 ### Changed

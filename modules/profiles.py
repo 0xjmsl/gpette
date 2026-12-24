@@ -89,6 +89,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Optional
 
+import config
 from config import Config, ALL_CLAUDE_TOOLS
 from modules import admin_menu, inboxes
 
@@ -505,11 +506,100 @@ def owner_for(inbox_id):
     return owner
 
 
+# --- the lists in gpette.toml, live ----------------------------------------------------
+# A saved gpette.toml takes effect on the next message for two things only: the
+# `members` of a profile, and the `[plugins.*]` tables. Everything else waits for a
+# restart. A profile that would hand out power by being joined waits too: a slip in
+# the file must not give someone the owner's tools while nobody is looking.
+
+HARMLESS_TOOLS = ('silent', 'react', 'askMain')
+_stamp = config.BOOT_STAMP
+_stamp_lock = threading.Lock()
+
+
+def members_need_restart(name, raw):
+    """Why a change to this profile's `members` waits for a restart, or None (live).
+    Judged on the profile as it RUNS, never on what the edited file says about it."""
+    p = _from_config(name, raw)
+    if raw.get('admin'):
+        return 'it has admin = true'
+    if (p.gate or Config.GATE_KIND or 'open').strip() != 'open':
+        return None                       # its own gate stands in front of whoever joins
+    for key in ('send', 'menu'):
+        if raw.get(key):
+            return f'its gate is open and it has {key} = true'
+    if p.inherit_user_settings:
+        return 'its gate is open and it has inherit_user_settings = true'
+    if not p.no_tools:
+        return 'its gate is open and it has Claude Code tools'
+    if p.tools is None and (p.provider or Config.LLM_SERVICE) != 'claude-code':
+        return 'its gate is open and it does not set tools (an API provider then gets them all)'
+    for t in (p.tools or []):
+        if t not in HARMLESS_TOOLS:
+            return f'its gate is open and it has the tool {t}'
+    return None
+
+
+def refresh_lists():
+    """Take the lists from gpette.toml again if the file was saved since the last look.
+    All or nothing: a file that does not read, or holds a list that is not one, changes
+    nothing, and says so in the log once per save."""
+    global _stamp
+    now = config.config_stamp()
+    if now is None or now == _stamp:
+        return
+    with _stamp_lock:
+        if now == _stamp:
+            return
+        try:
+            cfg = config.read_config_file()
+        except OSError as e:
+            logging.warning(f"config: gpette.toml not readable right now ({e}); the lists stay as they were")
+            return                        # an editor is saving it: look again at the next message
+        except ValueError as e:
+            _stamp = now
+            logging.error(f"config: gpette.toml has a mistake ({e}); the lists stay as they were")
+            return
+        _stamp = now
+        said, plugins = cfg.get('profiles') or {}, cfg.get('plugins') or {}
+        bad = [k for k, v in (('profiles', said), ('plugins', plugins)) if not isinstance(v, dict)]
+        if not bad:
+            for name, raw in said.items():
+                members = raw.get('members', []) if isinstance(raw, dict) else None
+                if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+                    bad.append(f'profiles.{name}.members')
+        if bad:
+            logging.error(f"config: gpette.toml: {', '.join(bad)} is not what it should be; the lists stay as they were")
+            return
+        profiles = dict(Config.PROFILES or {})
+        for name, raw in profiles.items():
+            if name not in said:
+                continue                  # a profile added or removed: at the restart
+            old, new = list(raw.get('members') or []), list(said[name].get('members') or [])
+            if old == new:
+                continue
+            why = members_need_restart(name, raw)
+            if not why and _inbox_of(raw) and bool(old) != bool(new):
+                why = 'it is bound to an inbox, where an empty list means everyone'
+            if why:
+                logging.warning(f"config: the members of '{name}' changed; that waits for a restart ({why})")
+                continue
+            profiles[name] = {**raw, 'members': new}
+            logging.info(f"config: '{name}' now has {len(new)} members "
+                         f"({len(set(new) - set(old))} in, {len(set(old) - set(new))} out)")
+        Config.PROFILES = profiles        # swapped whole: a reader sees the old set or the new one
+        fresh = {name: dict(v) for name, v in plugins.items() if isinstance(v, dict)}
+        if fresh != Config.PLUGINS:
+            Config.PLUGINS = fresh
+            logging.info("config: [plugins] read again")
+
+
 def resolve_profile(conversation_id, sender_inbox_id, kind, inbox_id=None):
     """The profile for a message: its group id first, then its sender, else
     `default` (DM) or the `group` sandbox (group). `inbox_id` is the inbox that
     received it (the envelope's `inboxId`); with [inboxes] it limits the match
     to the profiles bound to that inbox first (modules/inboxes.py)."""
+    refresh_lists()
     is_group = kind == 'group'
     inbox = None
     if inboxes.configured():
@@ -612,6 +702,11 @@ def check_timer_binding(name, owner_inbox, conversation_id, is_group):
 
 
 def profile_for_timer(timer, is_group):
+    refresh_lists()
+    return _profile_for_timer(timer, is_group)
+
+
+def _profile_for_timer(timer, is_group):
     """(profile, None) for a timer fire, or (None, reason) when it must not run."""
     name = (timer.get('profile') or '').strip()
     owner_inbox = timer.get('owner_inbox') or ''

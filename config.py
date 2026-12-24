@@ -327,6 +327,22 @@ def config_path(path):
     return _abs(path)
 
 
+def config_stamp():
+    """What tells one saved version of gpette.toml from another, or None (no file)."""
+    try:
+        st = os.stat(CONFIG_PATH)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def read_config_file():
+    """gpette.toml as it is on disk now. Raises OSError or ValueError; applies nothing."""
+    with open(CONFIG_PATH, 'rb') as f:
+        return tomllib.load(f)
+
+
+BOOT_STAMP = config_stamp()               # taken before the read: a save in between is seen as a change
 _apply(_load_toml(CONFIG_PATH))
 os.makedirs(os.path.dirname(Config.LOG_FILE), exist_ok=True)
 

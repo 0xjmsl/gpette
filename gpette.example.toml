@@ -147,6 +147,7 @@ summary_words = 1000
 # Profiles: give some people or groups their own environment. A message is matched by its
 # group chat id first, then by the sender's inbox id; anything unmatched uses the settings above.
 # Every key is optional; missing keys fall back to the sections above.
+# `members` is read again when this file is saved, unless joining the profile gives power (README, Gotchas).
 # Keys: members, inbox (one of [inboxes]), stack_secs, group_reply_secs, hold_reactions, provider, model, workdir, allowed_tools ([] = no tools), system_prompt or
 # system_prompt_file (appended for Claude Code; the system prompt for API providers),
 # sessions (per_conversation | shared), gate, tools (Python tools for API providers),

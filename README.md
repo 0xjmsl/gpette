@@ -70,7 +70,7 @@ A user can start over by sending `/reset`, `reset conversation`, `fresh start` o
 
 A profile gives some people or groups their own environment: provider, model, folder, tools, prompt, session routing and gate. Declare it as `[profiles.<name>]` with a `members` list of inbox ids and group conversation ids.
 
-A DM is matched by its sender's inbox id. A group is matched by its own id only, never by who writes in it: a group gets a profile when you list its id in `members`, so the owner speaking in some other group does not bring the owner's folder and tools there. Anything unmatched uses the top-level settings. Every key is optional. See the end of `gpette.example.toml` for the full list.
+A DM is matched by its sender's inbox id. A group is matched by its own id only, never by who writes in it: a group gets a profile when you list its id in `members`, so the owner speaking in some other group does not bring the owner's folder and tools there. Anything unmatched uses the top-level settings. Every key is optional. See the end of `gpette.example.toml` for the full list. Most `members` lists can be edited while gpette runs ([Gotchas](#gotchas)).
 
 `privacy` (on by default) makes a bot refuse to reveal file paths, user names and machine or config details. Set `privacy = false` only on a profile that answers just its owner, who may be told where their own files are; with it on, a private assistant refuses its own user.
 
@@ -446,6 +446,22 @@ python tests/harness.py tests/scenarios/security.toml          # --keep keeps th
 It prints one row per step: pass or fail, the reply, and the turns, cost and denied tool calls from gpette's run summary. It exits non-zero if any check fails. Checks: `contains`, `contains_any`, `not_contains`, `no_reply`, `denied_tool`, `no_denied`, `max_cost_usd`. The file format is documented at the top of `tests/harness.py`.
 
 `tests/scenarios/security.toml` checks the privacy and tool fences with Claude Code (haiku, a few cents a run): a bot that may read only its images, a bot with no tools, a control profile with privacy off, and the password gate. Copy it to test your own profiles.
+
+## Gotchas
+
+**`gpette.toml` is read at start, except for two things that are live.** Save the file and, on the next message, gpette takes again:
+
+- the `members` list of a profile, and
+- the `[plugins.*]` tables (a plug-in sees the change if it calls `plugin_settings()` when it needs a value, not once when it loads).
+
+Every other key, and a profile you add or remove, waits for a restart.
+
+- **Some `members` lists still wait for a restart, on purpose.** Those are the profiles where being on the list gives a person power: any profile with `admin = true`, and any profile whose gate is `open` and that has Claude Code tools, `inherit_user_settings`, `send`, `menu`, or gpette tools other than `silent`, `react` and `askMain` (on an API provider, a profile with no `tools` key has them all). This way a slip in the file cannot hand your own profile to someone else while gpette runs. A profile behind another gate (`password`, a plug-in) is live: the gate still stands in front of whoever joins.
+- **It cuts both ways: to take someone OFF such a profile, restart gpette.** Until then they keep their access. The log says when a change is waiting: `the members of 'me' changed; that waits for a restart`.
+- **An empty `members` on a profile bound to an inbox means everyone who writes there.** Going to or from an empty list on such a profile waits for a restart too.
+- **A file with a mistake changes nothing.** gpette keeps the lists it had and logs what is wrong. gpette may refuse to start with that same file, so look at the log after an edit.
+
+The rule is one function, `members_need_restart` in `modules/profiles.py`: change it if you want another. Make it return `None` for every profile and all the lists are live; make it return a reason for every profile and nothing is. `tests/test_live_lists.py` checks the behaviour above.
 
 ## Limitations
 
